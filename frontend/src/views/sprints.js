@@ -31,6 +31,21 @@ export default function sprints(ctx) {
   let sel = null; // selected sprint id ("" = backlog)
   const B = () => ctx.board || { sprints: [], tasks: [] };
 
+  function nextAction(card, board) {
+    if (card.running || card.status === 'done' || card.status === 'proposed') return '';
+    const pending = (card.deps || []).filter(id => board.tasks.find(t => t.id === id)?.status !== 'done');
+    if (pending.length) return tr('sprints.wait_dependencies', { cards: pending.join(', ') });
+    if (card.question) {
+      const who = card.block?.agent || (card.status === 'review' ? card.reviewer : card.assignee);
+      const agent = ctx.snap.agents?.find(a => a.id === who)?.name || who || tr('task.the_agent');
+      const stage = codeLabel('phase', card.block?.stage || (card.status === 'review' ? 'review' : 'work'));
+      return tr('sprints.reply_resume', { agent, stage, reason: card.question });
+    }
+    if (card.status === 'review' && card.approved) return tr('sprints.manual_merge');
+    if (card.submission_agent) return tr('sprints.saved_submission');
+    return '';
+  }
+
   function draw() {
     const b = B();
     if (sel === null || (sel && !b.sprints.some((s) => s.id === sel))) sel = b.active || b.sprints.at(-1)?.id || '';
@@ -46,7 +61,7 @@ export default function sprints(ctx) {
     goal.value = sp?.goal || '';
     const tasks = b.tasks.filter((t) => (t.sprint || '') === sel && !t.archived);
     rows.replaceChildren(...(tasks.length ? tasks.map((t) => h('tr', { ondblclick: () => openTask(ctx, t.id), title: tr('sprints.double_click_to_open'), style: { cursor: 'default' } },
-      h('td', h('b', t.id)), h('td', t.priority === 'high' ? h('b', { style: { color: 'var(--err)' } }, '! ') : '', t.title, t.question ? h('span.small', { style: { color: 'var(--err)' } }, tr('sprints.question')) : ''),
+      h('td', h('b', t.id)), h('td', t.priority === 'high' ? h('b', { style: { color: 'var(--err)' } }, '! ') : '', t.title, h('div.small', nextAction(t, b))),
       h('td', t.assignee_name || '—'), h('td', h('div.row', statusDot(t), t.running ? tr('sprints.running') : codeLabel('taskstatus', t.status))),
       h('td', h('span', { style: { color: t.origin?.startsWith('agent:') ? 'var(--navy)' : '', fontWeight: t.origin?.startsWith('agent:') ? 'bold' : '' } }, originLabel(t.origin))),
       h('td', h('button.btn', { style: { minHeight: '18px', padding: '0 8px' }, onclick: () => openTask(ctx, t.id) }, tr('common.open')))))

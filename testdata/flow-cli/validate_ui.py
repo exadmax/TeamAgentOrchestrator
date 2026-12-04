@@ -22,6 +22,9 @@ with sync_playwright() as driver:
       await mock.call('UpdateTask',{id:'T004',title:'Dependent',status:'ready',deps:['T001']});
     }""")
     row = lambda task: page.locator("tr").filter(has_text=task)
+    expect(row("Card A")).to_contain_text("Reply to QA Reviewer to resume review. Which scope applies?")
+    expect(row("Card B")).to_contain_text("Approved. Open the card to merge.")
+    expect(row("Dependent")).to_contain_text("Waiting for T001 to finish.")
     expect(row("Card B")).to_contain_text("Review", ignore_case=True)
     expect(row("Dependent")).to_contain_text("Ready", ignore_case=True)
     row("Card A").get_by_role("button").click()

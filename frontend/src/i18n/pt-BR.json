@@ -1,4 +1,8 @@
 {
+  "sprints.wait_dependencies": "Aguarda a conclusão de {cards}.",
+  "sprints.reply_resume": "Responda a {agent} para retomar a etapa de {stage}. {reason}",
+  "sprints.manual_merge": "Aprovado. Abra o card para fazer o merge.",
+  "sprints.saved_submission": "Trabalho salvo. Retome o envio.",
   "app.title": "TeamAgent Orquestrador",
   "menu.home": "Início",
   "menu.org_chart": "Organograma",

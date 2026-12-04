@@ -1,4 +1,8 @@
 {
+  "sprints.wait_dependencies": "Waiting for {cards} to finish.",
+  "sprints.reply_resume": "Reply to {agent} to resume {stage}. {reason}",
+  "sprints.manual_merge": "Approved. Open the card to merge.",
+  "sprints.saved_submission": "Work saved. Resume submission.",
   "app.title": "TeamAgent Orchestrator",
   "menu.home": "Home",
   "menu.org_chart": "Org Chart",
