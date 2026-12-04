@@ -1,4 +1,6 @@
 {
+  "prompt.handoff": "\nRegistre resultado, evidência/testes e correções pendentes. Executor: %s. Revisor designado: %s. Para um fato do projeto, termine com ASK_FACT <id-designado>: <pergunta>? Decisões de escopo e merge exigem o usuário.",
+  "prompt.consult": "Forneça evidência factual para o card %s. Pergunta: %s. Responda FACT: seguido da informação verificada, ou DEFER se exigir decisão de escopo, aprovação ou julgamento. Não altere arquivos.",
   "app.agent_busy": "este agente já está trabalhando; aguarde ou pare a sessão",
   "app.agent_not_found": "agente %q não existe",
   "app.agent_paused": "%s está pausado",

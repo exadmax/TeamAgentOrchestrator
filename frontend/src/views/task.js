@@ -18,8 +18,9 @@ export function askText(title, label, value = '') {
 }
 
 export async function answer(ctx, t) {
-  const text = await askText(tr('task.reply_to', { p1: t.id }), h('div', h('b', tr('task.asked', { p1: t.assignee_name || tr('task.the_agent') })), t.question));
-  if (text) { await ctx.call('AnswerTask', t.id, text); toast(tr('task.returned_to', { p1: t.id, p2: t.assignee_name })); }
+  const owner = (ctx.snap.agents || []).find(a => a.id === t.block?.agent)?.name || t.assignee_name;
+  const text = await askText(tr('task.reply_to', { p1: t.id }), h('div', h('b', tr('task.asked', { p1: owner || tr('task.the_agent') })), t.question));
+  if (text) { await ctx.call('AnswerTask', t.id, text); toast(tr('task.returned_to', { p1: t.id, p2: owner })); }
 }
 
 export async function delegate(ctx, t) {
@@ -56,14 +57,15 @@ export function openTask(ctx, id) {
           `${SYM[p.status] || '·'} ${codeLabel('phase', p.phase)}${p.attempts > 1 ? ` (${p.attempts}×)` : ''}`))),
         t.branch ? h('div', h('b', tr('task.branch')), h('code', t.branch), t.pr ? [' · ', h('b', tr('task.pr_2')), t.pr] : null, t.approved ? h('b', { style: { color: 'var(--ok)' } }, tr('task.approved_ready_to_merge')) : null) : null,
         t.question ? h('div.suggest.sunken', { style: { color: 'var(--err)' } }, h('b', tr('task.question')), t.question) : null,
-        t.summary ? h('div', h('b', tr('task.last_result')), t.summary) : null,
+        t.handoffs?.length ? t.handoffs.map(handoff => h('div', h('b', codeLabel('phase', handoff.stage), ' · ', handoff.agent),
+          h('div', { style: { whiteSpace: 'pre-wrap' } }, handoff.report))) : t.summary ? h('div', h('b', tr('task.last_result')), t.summary) : null,
         h('div', tr('task.history')),
         h('div.list.sunken', { style: { maxHeight: '140px' } }, [...(t.history || [])].reverse().map((e) => h('div.li.small', h('b', hhmm(e.at)), tr('task.history_entry', { actor: ['user', 'diogo'].includes(e.by) ? tr('who.you') : e.by, what: e.what }))))),
       h('div.dialog-btns', { style: { flexWrap: 'wrap' } },
         t.status === 'proposed' ? act(tr('task.approve'), () => ctx.call('ApproveTask', t.id), { def: true }) : null,
         t.question ? act(tr('task.reply'), () => answer(ctx, t), { def: true, off: busy }) : null,
         ['ready', 'in_progress'].includes(t.status) && !t.question ? act(tr('task.run_now'), () => ctx.call('RunTask', t.id), { def: true, off: busy || !t.assignee }) : null,
-        t.status === 'review' && !t.approved ? act(tr('task.review_2'), () => ctx.call('ReviewTask', t.id), { def: true, off: busy }) : null,
+        t.status === 'review' && !t.approved && !t.question ? act(tr('task.review_2'), () => ctx.call('ReviewTask', t.id), { def: true, off: busy }) : null,
         t.status === 'review' && t.approved ? act(tr('task.merge_2'), async () => { await ctx.call('MergeTask', t.id); toast(tr('task.merged_into', { p1: t.id, p2: ctx.board?.git?.base || tr('git.base') })); }, { def: true, off: busy }) : null,
         t.status !== 'done' ? act(tr('task.delegate_3'), () => delegate(ctx, t), { off: busy }) : null,
         t.status === 'done' ? act(tr('task.reopen'), async () => { const r = await askText(tr('task.reopen_2', { p1: t.id }), tr('task.why_reopen')); if (r !== undefined) await ctx.call('ReopenTask', t.id, r); }) : null,

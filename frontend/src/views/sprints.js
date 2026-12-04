@@ -65,11 +65,9 @@ export default function sprints(ctx) {
 
   // The sequential flow: one card at a time, hand to hand, pausing only for the director.
   function flowControls(f) {
-    const merge = h('input', { type: 'checkbox', checked: !!f.merge, disabled: !!f.on });
     const state = f.on ? (f.waiting ? f.reason : tr('flow.working', { p1: f.task || '—' })) : (f.reason || tr('flow.off'));
     return [h('span.right'),
-      f.on ? null : h('label.small', merge, ' ', tr('flow.auto_merge')),
-      h('button.btn', { onclick: () => (f.on ? ctx.call('StopFlow') : ctx.call('StartFlow', merge.checked)) }, f.on ? tr('flow.stop') : tr('flow.start')),
+      h('button.btn', { onclick: () => (f.on ? ctx.call('StopFlow') : ctx.call('StartFlow', false)) }, f.on ? tr('flow.stop') : tr('flow.start')),
       h('span.small', { style: { color: f.waiting ? 'var(--err)' : '' } }, state)].filter(Boolean);
   }
 

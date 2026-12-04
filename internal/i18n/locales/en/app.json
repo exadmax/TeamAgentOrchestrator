@@ -1,4 +1,6 @@
 {
+  "prompt.handoff": "\nRecord the result, evidence/tests and outstanding changes. Card assignee: %s. Assigned reviewer: %s. For an existing project fact only, end with ASK_FACT <assigned-agent-id>: <question>? Scope and merge decisions require the user.",
+  "prompt.consult": "Provide factual evidence for card %s. Question: %s. Reply FACT: followed by verified information, or DEFER if scope, approval or judgment is required. Do not modify files.",
   "app.agent_busy": "this agent is already working; wait or stop the session",
   "app.agent_not_found": "agent %q does not exist",
   "app.agent_paused": "%s is paused",

@@ -17,7 +17,6 @@ type Action string
 const (
 	ActRun      Action = "run"      // hand the task to its assignee
 	ActReview   Action = "review"   // hand the work to a reviewer on another client
-	ActMerge    Action = "merge"    // integrate the approved branch
 	ActAsk      Action = "ask"      // the director must answer the task's question
 	ActEscalate Action = "escalate" // too many review rounds: the director must decide
 	ActIdle     Action = ""         // nothing left the flow can move
@@ -68,15 +67,14 @@ func stage(t Task) int {
 
 // Next picks the one move the flow makes now in the given sprint ("" is the backlog). Proposed and
 // archived tasks are left alone (a proposal waits for the director's approval), as are tasks whose
-// dependencies are still open. A blocked task stops the flow: it returns ActAsk instead of skipping it,
-// because the work is sequential. merge says whether the flow integrates approved branches itself.
-func (b *Board) Next(sprint string, merge bool) Step {
+// dependencies are still open. Report a waiting card only after exhausting runnable work.
+func (b *Board) Next(sprint string, _ bool) Step {
 	var cand []Task
 	for _, t := range b.Tasks {
 		if t.Archived || t.Sprint != sprint || t.Status == Done || t.Status == Proposed {
 			continue
 		}
-		if t.Status == Ready && len(b.DepsOpen(t)) > 0 {
+		if len(b.DepsOpen(t)) > 0 {
 			continue
 		}
 		cand = append(cand, cloneTask(t))
@@ -91,15 +89,14 @@ func (b *Board) Next(sprint string, merge bool) Step {
 		}
 		return a.ID < c.ID
 	})
+	var waiting Step
 	for _, t := range cand {
 		switch {
-		case t.Blocked():
-			return Step{Task: t, Action: ActAsk}
-		case t.Status == Review && t.Approved:
-			if !merge {
-				return Step{Task: t, Action: ActAsk}
+		case t.Blocked() || t.Status == Review && t.Approved:
+			if waiting.Action == ActIdle {
+				waiting = Step{Task: t, Action: ActAsk}
 			}
-			return Step{Task: t, Action: ActMerge}
+			continue
 		case t.Status == Review:
 			return Step{Task: t, Action: ActReview}
 		case t.Rounds() > 0 && t.Rounds()%MaxReviewRounds == 0 && lastKey(t) == "tasks.event.review_changes":
@@ -108,7 +105,7 @@ func (b *Board) Next(sprint string, merge bool) Step {
 			return Step{Task: t, Action: ActRun}
 		}
 	}
-	return Step{}
+	return waiting
 }
 
 // SetDeps replaces the dependencies of a task, refusing itself, unknown ids and cycles.

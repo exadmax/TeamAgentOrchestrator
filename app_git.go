@@ -107,23 +107,30 @@ func (a *App) gitStart(repo *gitflow.Repo, tk tasks.Task) (string, error) {
 }
 
 // gitSubmit commits what the agent did, pushes the branch and opens (or finds) the PR.
-// Each step is a phase of the task; a failed push or PR does not stop the review.
-func (a *App) gitSubmit(repo *gitflow.Repo, st *store.Store, id, by string, final string) {
+// Propagate failures so review starts only after submission succeeds.
+func (a *App) gitSubmit(repo *gitflow.Repo, st *store.Store, id, by string, final string) error {
 	var tk tasks.Task
 	if err := a.board(func(b *tasks.Board) error { tk, _ = b.Task(id); return nil }); err != nil {
 		a.warn(id, err)
-		return
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	msg := fmt.Sprintf("%s: %s\n\n%s", tk.ID, tk.Title, oneLine(final))
-	committed, err := repo.Commit(ctx, repo.WorktreePath(id), msg)
+	workDir, err := a.gitStart(repo, tk)
+	if err != nil {
+		return err
+	}
+	committed, err := repo.Commit(ctx, workDir, msg)
 	if err != nil {
 		a.warn(id, st.Mark(id, "submit", "failed", store.PhaseInfo{Agent: by, Detail: err.Error()}))
-		a.push(Line{Agent: id, Kind: "error", Error: true, Text: "commit falhou: " + err.Error()})
-		return
+
+		return err
 	}
-	ahead, _ := repo.Ahead(ctx, tk.Branch)
+	ahead, err := repo.Ahead(ctx, tk.Branch)
+	if err != nil {
+		return err
+	}
 	detail := i18n.T("git.commits_on", ahead, tk.Branch)
 	if !committed && ahead == 0 {
 		detail = i18n.T("git.no_changes")
@@ -133,37 +140,46 @@ func (a *App) gitSubmit(repo *gitflow.Repo, st *store.Store, id, by string, fina
 	switch {
 	case ahead == 0:
 		a.warn(id, st.Mark(id, "pr", "skipped", store.PhaseInfo{Detail: i18n.T("git.nothing_to_push")}))
-		return
-	case !repo.HasRemote(ctx) || !repo.HasGh():
+		return nil
+	case !repo.HasRemote(ctx):
 		a.warn(id, st.Mark(id, "pr", "skipped", store.PhaseInfo{Detail: i18n.T("git.no_remote_or_gh")}))
-		return
+		return nil
 	case !hostedRemote(ctx, repo):
 		// a folder or bare repo as origin: push it, but there is no PR to open
 		if err := repo.Push(ctx, tk.Branch); err != nil {
 			a.warn(id, st.Mark(id, "pr", "failed", store.PhaseInfo{Detail: "push: " + err.Error()}))
-			return
+			return err
 		}
 		a.warn(id, st.Mark(id, "pr", "skipped", store.PhaseInfo{Detail: i18n.T("git.local_origin")}))
-		return
+		return nil
+	}
+	if !repo.HasGh() {
+		err := i18n.Err("gitflow.gh_missing")
+		a.warn(id, st.Mark(id, "pr", "failed", store.PhaseInfo{Detail: err.Error()}))
+		return err
 	}
 	if err := repo.Push(ctx, tk.Branch); err != nil {
 		a.warn(id, st.Mark(id, "pr", "failed", store.PhaseInfo{Detail: "push: " + err.Error()}))
-		return
+		return err
 	}
 	body := i18n.T("git.pr_body",
-		tk.ID, tk.Title, orDash(tk.Done), orDash(oneLine(final)))
+		tk.ID, tk.Title, orDash(tk.Done), orDash(final))
 	url, err := repo.OpenPR(ctx, tk.Branch, tk.ID+": "+tk.Title, body)
 	if err != nil {
 		a.warn(id, st.Mark(id, "pr", "failed", store.PhaseInfo{Detail: err.Error()}))
-		return
+		return err
 	}
 	a.warn(id, st.Mark(id, "pr", "ok", store.PhaseInfo{Detail: url}))
-	a.warn(id, a.board(func(b *tasks.Board) error { return b.SetGit(id, "", url, human, time.Now()) }))
+	return a.board(func(b *tasks.Board) error { return b.SetGit(id, "", url, human, time.Now()) })
 }
 
 // hostedRemote reports whether origin is a server (https, ssh) rather than a folder, where gh has no PR to open.
 func hostedRemote(ctx context.Context, repo *gitflow.Repo) bool {
-	url, err := gitflow.DefaultExec(ctx, repo.Dir, "git", "remote", "get-url", "origin")
+	run := repo.Exec
+	if run == nil {
+		run = gitflow.DefaultExec
+	}
+	url, err := run(ctx, repo.Dir, "git", "remote", "get-url", "origin")
 	return err == nil && (strings.Contains(url, "://") || strings.Contains(url, "@"))
 }
 

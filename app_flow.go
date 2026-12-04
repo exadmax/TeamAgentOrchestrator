@@ -19,13 +19,13 @@ type FlowView struct {
 }
 
 // StartFlow turns the sequential workflow on and makes its first move.
-func (a *App) StartFlow(merge bool) error {
+func (a *App) StartFlow(_ bool) error {
 	a.mu.Lock()
 	if a.dir == "" {
 		a.mu.Unlock()
 		return i18n.Err("app.no_project")
 	}
-	a.flow = FlowView{On: true, Merge: merge}
+	a.flow = FlowView{On: true}
 	a.mu.Unlock()
 	a.kick()
 	return nil
@@ -54,7 +54,7 @@ func (a *App) advance() {
 	a.fmu.Lock()
 	defer a.fmu.Unlock()
 	a.mu.Lock()
-	on, merge, busy := a.flow.On, a.flow.Merge, len(a.taskRuns) > 0
+	on, busy := a.flow.On, len(a.taskRuns) > 0
 	a.mu.Unlock()
 	if !on || busy {
 		return
@@ -65,10 +65,10 @@ func (a *App) advance() {
 		if s, ok := b.ActiveSprint(); ok {
 			sprint = s.ID
 		}
-		step = b.Next(sprint, merge)
+		step = b.Next(sprint, false)
 		if step.Action == tasks.ActEscalate {
 			// too many review rounds: the director decides instead of the agents looping forever
-			return b.Ask(step.Task.ID, human, i18n.T("flow.escalate", step.Task.Rounds()), time.Now())
+			return b.Wait(step.Task.ID, human, i18n.T("flow.escalate", step.Task.Rounds()), tasks.Block{Kind: "decision"}, time.Now())
 		}
 		return nil
 	}); err != nil {
@@ -90,17 +90,24 @@ func (a *App) advance() {
 		}
 		a.setFlow(id, string(step.Action), true, reason)
 		a.push(Line{Agent: "flow", Kind: "info", Text: reason})
+		if step.Action == tasks.ActEscalate {
+			a.kick()
+		}
 		return
 	case tasks.ActRun:
-		err = a.RunTask(id)
+		err = a.runTask(id, "", 0)
 	case tasks.ActReview:
-		err = a.ReviewTask(id)
-	case tasks.ActMerge:
-		err = a.MergeTask(id) // MergeTask kicks the next move itself
+		err = a.reviewTask(id, "", "", nil)
 	}
 	if err != nil {
 		// a step that cannot even start (no reviewer, agent paused, git error) needs the director
-		a.warn(id, a.board(func(b *tasks.Board) error { return b.Ask(id, human, i18n.T("flow.step_failed", err), time.Now()) }))
+		if persist := a.board(func(b *tasks.Board) error {
+			return b.Wait(id, human, i18n.T("flow.step_failed", err), tasks.Block{Kind: "failure"}, time.Now())
+		}); persist != nil {
+			a.stopFlow(persist.Error())
+			return
+		}
+		a.kick()
 		a.setFlow(id, string(step.Action), true, i18n.T("flow.waiting_answer", id))
 	}
 }
@@ -125,6 +132,9 @@ func (a *App) stopFlow(reason string) {
 func (a *App) flowBusy(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.taskRuns[id] {
+		return i18n.Err("flow.busy", id)
+	}
 	if !a.flow.On {
 		return nil
 	}
