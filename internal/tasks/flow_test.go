@@ -78,3 +78,16 @@ func TestDepsAndEscalation(t *testing.T) {
 		t.Fatalf("after the answer the work resumes: %+v", s)
 	}
 }
+
+// A legacy/imported dangling edge must also block dispatch, even when it bypassed SetDeps.
+func TestDanglingDependencyStaysBlocked(t *testing.T) {
+	b := &Board{}
+	card := mustTask(t, b, NewTask{})
+	b.Tasks[0].Deps = []string{"missing"}
+	if step := b.Next("", false); step.Action != ActIdle {
+		t.Fatalf("scheduled invalid dependency: %+v", step)
+	}
+	if err := b.Start(card.ID, "worker", fixed); err == nil {
+		t.Fatal("manually started a card with a missing dependency")
+	}
+}

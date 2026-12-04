@@ -3,6 +3,16 @@
 [ "$1" = run ] && [ "$2" = --format ] && [ "$3" = json ] || exit 2
 printf '%s\n' '{"type":"tool_use","part":{"tool":"bash","state":{"status":"completed","title":"inspect worktree"}}}'
 case "$prompt" in
+  *'Graph card '*)
+    card=$(basename "$PWD")
+    case "$prompt" in *"$card"*) :;; *) exit 3;; esac
+    grep -qx "$card" "$card.txt"
+    echo "$card-review" >> "$CALL_LOG"
+    case "$card:$prompt" in
+      T004:*'include CSV'*) msg=APPROVED;;
+      T004:*) msg='Which export scope?';;
+      *) msg=APPROVED;;
+    esac;;
   *'Card B'*) echo B-review >> "$CALL_LOG"; msg=APPROVED;;
   *'Card A'*)
     echo A-review >> "$CALL_LOG"

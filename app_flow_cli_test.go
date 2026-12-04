@@ -19,39 +19,45 @@ import (
 	"github.com/exadmax/TeamAgentOrchestrator/internal/tasks"
 )
 
+func sprintFixtures(t *testing.T, mode string) (string, string, func() *App) {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	log := filepath.Join(bin, "calls")
+	t.Setenv("CALL_LOG", log)
+	t.Setenv("SCENARIO", mode)
+	t.Setenv("TRACE_DIR", bin)
+	if err := os.WriteFile(log, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"codex", "opencode", "trace.sh"} {
+		data, err := os.ReadFile(filepath.Join("testdata", "flow-cli", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, name), data, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newApp := func() *App {
+		a := NewApp()
+		for i, c := range a.catalog {
+			if c.ID == "codex" || c.ID == "opencode" {
+				a.catalog[i].Exe = filepath.Join(bin, c.ID)
+			}
+		}
+		return a
+	}
+	return bin, log, newApp
+}
+
 // Exercise the same exported calls as the Sprints view, including real subprocesses,
 // stream decoding, disk persistence, callbacks and the sequential scheduler.
 func TestSprintCLI(t *testing.T) {
 	for _, mode := range []string{"changes", "human", "peer", "commit", "pr", "unauthorized"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := gitInit(t)
-			bin := t.TempDir()
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			log := filepath.Join(bin, "calls")
-			t.Setenv("CALL_LOG", log)
-			t.Setenv("SCENARIO", mode)
-			t.Setenv("TRACE_DIR", bin)
-			if err := os.WriteFile(log, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range []string{"codex", "opencode", "trace.sh"} {
-				data, err := os.ReadFile(filepath.Join("testdata", "flow-cli", name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(bin, name), data, 0755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			newApp := func() *App {
-				a := NewApp()
-				for i, c := range a.catalog {
-					if c.ID == "codex" || c.ID == "opencode" {
-						a.catalog[i].Exe = filepath.Join(bin, c.ID)
-					}
-				}
-				return a
-			}
+			bin, log, newApp := sprintFixtures(t, mode)
 			a := newApp()
 			check := func(err error) {
 				t.Helper()
@@ -215,5 +221,119 @@ func TestSprintCLI(t *testing.T) {
 				t.Fatal("incomplete persisted handoffs")
 			}
 		})
+	}
+}
+
+func TestSprintDependencyGraph(t *testing.T) {
+	dir := gitInit(t)
+	bin, log, newApp := sprintFixtures(t, "graph")
+	a := newApp()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if git("remote") != "" {
+		t.Fatal("fixture has remote")
+	}
+	check(a.open(dir))
+	check(a.NewSprint("Graph", ""))
+	check(a.StartSprint("S1"))
+	for _, name := range []string{"A", "B", "C", "D", "E"} {
+		check(a.AddTask(tasks.NewTask{Title: "Graph card " + name, Assignee: "engenheiro", Sprint: "S1"}))
+	}
+	check(a.SetTaskDeps("T002", []string{"T001"}))
+	check(a.SetTaskDeps("T003", []string{"T002"}))
+	check(a.SetTaskDeps("T004", []string{"T001"}))
+	check(a.SetTaskDeps("T005", []string{"T003", "T004"}))
+	if a.SetTaskDeps("T001", []string{"T005"}) == nil || a.SetTaskDeps("T005", []string{"missing"}) == nil {
+		t.Fatal("accepted invalid dependency")
+	}
+	check(a.SetTaskPriority("T004", true))
+	head := git("rev-parse", "main")
+	check(a.StartFlow(true))
+	// Every checkpoint is quiescent. Compare the complete process ledger, the five
+	// persisted statuses and the actual git ref before allowing the next manual action.
+	checkpoint := func(states, ledger string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			b := a.Board()
+			var got []string
+			for _, card := range b.Tasks {
+				value := string(card.Status)
+				switch {
+				case card.Running:
+					value = "running"
+				case card.Blocked():
+					value = "question"
+				case card.Approved && card.Status == tasks.Review:
+					value = "approved"
+				}
+				got = append(got, value)
+			}
+			calls, err := os.ReadFile(log)
+			check(err)
+			if strings.Join(got, " ") == states && (b.Flow.Waiting || !b.Flow.On) {
+				if strings.Join(strings.Fields(string(calls)), " ") != ledger {
+					t.Fatalf("unexpected process sequence: %s", calls)
+				}
+				if git("rev-parse", "main") != head {
+					t.Fatal("main moved without manual merge")
+				}
+				t.Logf("%s | %s", states, ledger)
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("wanted %s; got %v; calls %s", states, got, calls)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	merge := func(id string) {
+		t.Helper()
+		check(a.MergeTask(id))
+		next := git("rev-parse", "main")
+		if next == head || git("show", "main:"+id+".txt") != id {
+			t.Fatalf("manual merge did not integrate %s", id)
+		}
+		head = next
+	}
+	ledger := "T001-work T001-review"
+	checkpoint("approved ready ready ready ready", ledger)
+	merge("T001")
+	ledger += " T004-work T004-review T002-work T002-review"
+	checkpoint("done approved ready question ready", ledger)
+	merge("T002")
+	ledger += " T003-work T003-review"
+	checkpoint("done done approved question ready", ledger)
+	merge("T003")
+	checkpoint("done done done question ready", ledger)
+	a.StopFlow()
+	a = newApp()
+	check(a.open(dir))
+	if block := a.Board().Tasks[3].Block; block.Stage != "review" || block.Agent != "revisor" {
+		t.Fatalf("reopened origin: %+v", block)
+	}
+	check(a.StartFlow(false))
+	check(a.AnswerTask("T004", "include CSV"))
+	ledger += " T004-review"
+	checkpoint("done done done approved ready", ledger)
+	merge("T004")
+	ledger += " T005-work T005-review"
+	checkpoint("done done done done approved", ledger)
+	merge("T005")
+	checkpoint("done done done done done", ledger)
+	if _, err := os.Stat(filepath.Join(bin, "overlap")); !os.IsNotExist(err) {
+		t.Fatalf("overlap marker: %v", err)
 	}
 }

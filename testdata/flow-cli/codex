@@ -3,6 +3,17 @@
 [ "$1" = exec ] && [ "$2" = --json ] || exit 2
 printf '%s\n' '{"type":"thread.started","thread_id":"fixture-worker"}' '{"type":"turn.started"}'
 case "$prompt" in
+  *'Graph card '*)
+    card=$(basename "$PWD")
+    case "$prompt" in *"$card"*) :;; *) exit 3;; esac
+    case "$card" in
+      T002|T004) test -f T001.txt;;
+      T003) test -f T002.txt;;
+      T005) test -f T003.txt && test -f T004.txt || exit 3;;
+    esac
+    echo "$card" > "$card.txt"
+    echo "$card-work" >> "$CALL_LOG"
+    msg="verified $card.txt";;
   *'Provide factual evidence'*)
     echo peer >> "$CALL_LOG"
     test -f change.txt
