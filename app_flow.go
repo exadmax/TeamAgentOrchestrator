@@ -94,6 +94,11 @@ func (a *App) advance() {
 			a.kick()
 		}
 		return
+	case tasks.ActSubmit:
+		if submitErr := a.finishSubmission(id, step.Task.SubmissionAgent, step.Task.Summary, nil); submitErr != nil {
+			a.warn(id, submitErr)
+			a.kick()
+		}
 	case tasks.ActRun:
 		err = a.runTask(id, "", 0)
 	case tasks.ActReview:

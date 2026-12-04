@@ -400,3 +400,62 @@ func TestReviewRemainsBoundToCommitAfterRestart(t *testing.T) {
 		t.Fatalf("wrong resume: %s", calls)
 	}
 }
+
+// The child exits after the real worktree commit but before the callback can
+// submit the card. A new app process must recover using only persisted data.
+func TestRestartAfterWorkerCommit(t *testing.T) {
+	if dir := os.Getenv("TAO_CRASH_TEST_PROJECT"); dir != "" {
+		a := NewApp()
+		for i, c := range a.catalog {
+			if c.ID == "codex" || c.ID == "opencode" {
+				a.catalog[i].Exe = filepath.Join(os.Getenv("TRACE_DIR"), c.ID)
+			}
+		}
+		if err := a.open(dir); err != nil {
+			t.Fatal(err)
+		}
+		a.gitRepo().Exec = func(ctx context.Context, dir, name string, args ...string) (string, error) {
+			out, err := gitflow.DefaultExec(ctx, dir, name, args...)
+			if err == nil && slices.Contains(args, "commit") {
+				os.Exit(42)
+			}
+			return out, err
+		}
+		if err := a.StartFlow(false); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(10 * time.Second)
+		t.Fatal("did not reach commit")
+	}
+	dir := gitInit(t)
+	_, log, newApp := sprintFixtures(t, "commit")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newApp()
+	check(a.open(dir))
+	check(a.AddTask(tasks.NewTask{Title: "Card A", Assignee: "engenheiro"}))
+	child := exec.Command(os.Args[0], "-test.run=^TestRestartAfterWorkerCommit$")
+	child.Env = append(os.Environ(), "TAO_CRASH_TEST_PROJECT="+dir)
+	out, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 {
+		t.Fatalf("crash point: %v %s", err, out)
+	}
+	a = newApp()
+	check(a.open(dir))
+	check(a.StartFlow(false))
+	deadline := time.Now().Add(10 * time.Second)
+	for !a.Flow().Waiting && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	calls, err := os.ReadFile(log)
+	check(err)
+	card := a.Board().Tasks[0]
+	if !card.Approved || string(calls) != "A-work\nA-review\n" || !strings.Contains(card.Summary, "check-output: PASS") {
+		t.Fatalf("restart: %q approved=%v report=%q", calls, card.Approved, card.Summary)
+	}
+}

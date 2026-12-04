@@ -15,6 +15,7 @@ const MaxReviewRounds = 3
 type Action string
 
 const (
+	ActSubmit   Action = "submit"   // finish a checkpointed worker result
 	ActRun      Action = "run"      // hand the task to its assignee
 	ActReview   Action = "review"   // hand the work to a reviewer on another client
 	ActAsk      Action = "ask"      // the director must answer the task's question
@@ -97,6 +98,8 @@ func (b *Board) Next(sprint string, _ bool) Step {
 				waiting = Step{Task: t, Action: ActAsk}
 			}
 			continue
+		case t.SubmissionAgent != "" && t.Status == InProgress:
+			return Step{Task: t, Action: ActSubmit}
 		case t.Status == Review:
 			return Step{Task: t, Action: ActReview}
 		case t.Rounds() > 0 && t.Rounds()%MaxReviewRounds == 0 && lastKey(t) == "tasks.event.review_changes":

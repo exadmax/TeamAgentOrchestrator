@@ -88,29 +88,30 @@ type Handoff struct {
 }
 
 type Task struct {
-	ReviewedCommit string    `json:"reviewed_commit,omitempty"`
-	Block          Block     `json:"block,omitzero"`
-	Handoffs       []Handoff `json:"handoffs,omitempty"`
-	Branch         string    `json:"branch,omitempty"`
-	PR             string    `json:"pr,omitempty"`
-	Approved       bool      `json:"approved,omitempty"`
-	ID             string    `json:"id"`
-	Title          string    `json:"title"`
-	Done           string    `json:"done"`
-	Assignee       string    `json:"assignee"`
-	Reviewer       string    `json:"reviewer,omitempty"`
-	Sprint         string    `json:"sprint,omitempty"`
-	Deps           []string  `json:"deps,omitempty"`
-	Status         Status    `json:"status"`
-	Priority       Priority  `json:"priority"`
-	Origin         string    `json:"origin"`
-	Question       string    `json:"question,omitempty"`
-	Summary        string    `json:"summary,omitempty"`
-	Verdicts       []string  `json:"verdicts,omitempty"`
-	Archived       bool      `json:"archived,omitempty"`
-	Created        time.Time `json:"created"`
-	Updated        time.Time `json:"updated"`
-	History        []Event   `json:"history,omitempty"`
+	SubmissionAgent string    `json:"submission_agent,omitempty"`
+	ReviewedCommit  string    `json:"reviewed_commit,omitempty"`
+	Block           Block     `json:"block,omitzero"`
+	Handoffs        []Handoff `json:"handoffs,omitempty"`
+	Branch          string    `json:"branch,omitempty"`
+	PR              string    `json:"pr,omitempty"`
+	Approved        bool      `json:"approved,omitempty"`
+	ID              string    `json:"id"`
+	Title           string    `json:"title"`
+	Done            string    `json:"done"`
+	Assignee        string    `json:"assignee"`
+	Reviewer        string    `json:"reviewer,omitempty"`
+	Sprint          string    `json:"sprint,omitempty"`
+	Deps            []string  `json:"deps,omitempty"`
+	Status          Status    `json:"status"`
+	Priority        Priority  `json:"priority"`
+	Origin          string    `json:"origin"`
+	Question        string    `json:"question,omitempty"`
+	Summary         string    `json:"summary,omitempty"`
+	Verdicts        []string  `json:"verdicts,omitempty"`
+	Archived        bool      `json:"archived,omitempty"`
+	Created         time.Time `json:"created"`
+	Updated         time.Time `json:"updated"`
+	History         []Event   `json:"history,omitempty"`
 }
 
 func (t Task) Blocked() bool { return t.Question != "" }
@@ -503,6 +504,17 @@ func (b *Board) PeerEvidence(id, by, fact string, now time.Time) error {
 		return Event{Key: "tasks.event.peer_evidence", Args: []string{fact}}, nil
 	})
 }
+
+// CheckpointWork records the complete worker reply before any Git side effects.
+func (b *Board) CheckpointWork(id, by, report string, now time.Time) error {
+	return b.mutate(id, by, now, func(t *Task) (Event, error) {
+		if err := require(t, InProgress); err != nil {
+			return Event{}, err
+		}
+		t.Summary, t.SubmissionAgent = report, by
+		return Event{Key: "tasks.event.work_ready"}, nil
+	})
+}
 func (b *Board) SubmissionFailed(id, by, report, reason string, now time.Time) error {
 	if err := b.Wait(id, by, reason, Block{"failure", "submit", by}, now); err != nil {
 		return err
@@ -517,6 +529,7 @@ func (b *Board) Submit(id, by, summary string, now time.Time) error {
 			return Event{}, e
 		}
 		t.Status = Review
+		t.SubmissionAgent = ""
 		t.Summary = summary
 		t.Handoffs = append(t.Handoffs, Handoff{"work", by, summary})
 		return Event{Key: "tasks.event.submitted"}, nil

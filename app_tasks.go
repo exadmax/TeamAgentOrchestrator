@@ -254,6 +254,9 @@ func (a *App) runTaskAs(id, note string, switches int, agent string, reply *task
 	}); err != nil {
 		return err
 	}
+	if tk.SubmissionAgent != "" {
+		return a.finishSubmission(tk.ID, tk.SubmissionAgent, tk.Summary, nil)
+	}
 	if agent == "" {
 		agent = tk.Assignee
 	}
@@ -312,10 +315,13 @@ func (a *App) runTaskAs(id, note string, switches int, agent string, reply *task
 		default:
 			a.warn(id, st.Mark(id, "work", "ok", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Model: model}))
 			if repo != nil {
-				if err := a.gitSubmit(repo, st, id, ag.ID, o.Final); err != nil {
-					a.warn(id, a.board(func(b *tasks.Board) error { return b.SubmissionFailed(id, ag.ID, o.Final, err.Error(), now) }))
+				if err := a.board(func(b *tasks.Board) error { return b.CheckpointWork(id, ag.ID, o.Final, now) }); err != nil {
+					a.stopFlow(err.Error())
+					a.warn(id, err)
 					return
 				}
+				a.warn(id, a.finishSubmission(id, ag.ID, o.Final, nil))
+				return
 			}
 			a.warn(id, a.board(func(b *tasks.Board) error { return b.Submit(id, ag.ID, strings.TrimSpace(o.Final), now) }))
 		}
@@ -367,29 +373,46 @@ func (a *App) resume(id, by, answer string) error {
 	var err error
 	switch {
 	case tk.Block.Stage == "submit":
-		repo := a.gitRepo()
-		if repo == nil {
-			err = i18n.Err("git.flow_off")
-		} else {
-			err = a.gitSubmit(repo, a.store, id, tk.Block.Agent, tk.Summary)
-			if err == nil {
-				err = a.board(func(b *tasks.Board) error {
-					if err := reply.record(b, id); err != nil {
-						return err
-					}
-					return b.Submit(id, tk.Block.Agent, tk.Summary, time.Now())
-				})
-			}
-		}
-		if err == nil {
-			a.kick()
-		}
+		err = a.finishSubmission(id, tk.Block.Agent, tk.Summary, reply)
 	case tk.Status == tasks.Review:
 		err = a.reviewTask(id, note, tk.Block.Agent, reply)
 	default:
 		err = a.runTaskAs(id, note, 0, tk.Block.Agent, reply)
 	}
 	return err
+}
+
+// A retry uses the original report. Commit and PR creation can be retried after
+// an interruption: the Git layer finds an existing commit or open PR.
+func (a *App) finishSubmission(id, agent, report string, reply *taskReply) error {
+	repo := a.gitRepo()
+	var err error
+	if repo == nil {
+		err = i18n.Err("git.flow_off")
+	} else {
+		err = a.gitSubmit(repo, a.store, id, agent, report)
+	}
+	if err != nil {
+		if reply == nil {
+			if persist := a.board(func(b *tasks.Board) error { return b.SubmissionFailed(id, agent, report, err.Error(), time.Now()) }); persist != nil {
+				a.stopFlow(persist.Error())
+				return persist
+			}
+		}
+		return err
+	}
+	err = a.board(func(b *tasks.Board) error {
+		if err := reply.record(b, id); err != nil {
+			return err
+		}
+		return b.Submit(id, agent, report, time.Now())
+	})
+	if err != nil {
+		a.stopFlow(err.Error())
+		return err
+	}
+	a.kick()
+	return nil
 }
 
 // DelegateTask passes the task to another agent and starts it there.

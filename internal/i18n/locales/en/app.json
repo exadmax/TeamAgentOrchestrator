@@ -1,4 +1,5 @@
 {
+  "tasks.event.work_ready": "Work saved for submission.",
   "git.review_stale": "Review the current commit before merging.",
   "git.review_dirty": "Commit or set aside worktree changes before review.",
   "git.review_wrong_branch": "The worktree is on another branch.",
