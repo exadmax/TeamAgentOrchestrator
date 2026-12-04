@@ -1,0 +1,35 @@
+#!/bin/sh
+. "$(dirname "$0")/trace.sh"
+[ "$1" = run ] && [ "$2" = --format ] && [ "$3" = json ] || exit 2
+printf '%s\n' '{"type":"tool_use","part":{"tool":"bash","state":{"status":"completed","title":"inspect worktree"}}}'
+case "$prompt" in
+  *'Graph card '*)
+    card=$(basename "$PWD")
+    case "$prompt" in *"$card"*) :;; *) exit 3;; esac
+    grep -qx "$card" "$card.txt"
+    echo "$card-review" >> "$CALL_LOG"
+    case "$card:$prompt" in
+      T004:*'include CSV'*) msg=APPROVED;;
+      T004:*) msg='Which export scope?';;
+      *) msg=APPROVED;;
+    esac;;
+  *'Card B'*) echo B-review >> "$CALL_LOG"; msg=APPROVED;;
+  *'Card A'*)
+    echo A-review >> "$CALL_LOG"
+    git diff --name-only main...HEAD | grep -qx change.txt
+    case "$SCENARIO:$prompt" in
+      changes:*'fixed both'*) grep -qx HEADER change.txt; msg=APPROVED;;
+      changes:*'check-output: PASS'*) msg='CHANGES: add the CSV header\nrepair item two: check HEADER in change.txt';;
+      human:*'limited to CSV'*|unauthorized:*'limited to CSV'*) msg=APPROVED;;
+      human:*) msg='Which scope is approved?';;
+      peer:*'fixture 42'*) msg=APPROVED;;
+      peer:*) msg='ASK_FACT engenheiro: Which fixture?';;
+      commit:*|pr:*) msg=APPROVED;;
+      unauthorized:*) msg='ASK_FACT outsider: Which fixture?';;
+      *) exit 2;;
+    esac;;
+  *) exit 2;;
+esac
+printf '%s' "$msg" > "$trace/reply"
+printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$msg"
+printf '%s\n' '{"type":"step_finish","sessionID":"fixture-reviewer","part":{"tokens":{"input":12,"output":6}}}'

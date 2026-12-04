@@ -90,11 +90,11 @@ const addTask = (n, by) => {
   hist(t, by, tr('mock.created'));
   board.tasks.push(t);
 };
-const work = (id, after) => {
+const work = (id, after, stage = 'work', agent) => {
   const version = generation;
   const t = findTask(id);
-  taskRun[id] = true; t.status = 'in_progress'; t.phases.start = 'ok'; t.phases.work = 'running'; changed();
-  fakeRun(t.assignee, `[${id}] ${t.title}`);
+  taskRun[id] = true; t.status = stage === 'review' ? 'review' : 'in_progress'; t.phases.start = 'ok'; t.phases[stage] = 'running'; changed();
+  fakeRun(agent || t.assignee, `[${id}] ${t.title}`);
   setTimeout(() => { if (version !== generation) return; delete taskRun[id]; after(t); changed(); }, 3000);
 };
 function seed() {
@@ -125,7 +125,7 @@ const handlers = {
     return language();
   },
   Board: () => boardView(),
-  StartFlow: (merge) => { flow = { on: true, merge, task: '', waiting: false }; changed(); },
+  StartFlow: () => { flow = { on: true, merge: false, task: '', waiting: false }; changed(); },
   StopFlow: () => { flow = { on: false, reason: tr('mock.flow_finished') }; changed(); },
   SetTaskDeps: (id, deps) => { findTask(id).deps = deps; changed(); },
   NewSprint: (title, goal) => { board.sprints.push({ id: `S${board.sprints.length + 1}`, title, goal, status: 'planned', created: ts() }); changed(); },
@@ -140,9 +140,9 @@ const handlers = {
   SetTaskPriority: (id, high) => { findTask(id).priority = high ? 'high' : 'normal'; changed(); },
   RunTask: (id) => work(id, (t) => { t.status = 'review'; t.summary = tr('mock.done_simulated'); t.branch = `tao/${t.id.toLowerCase()}`; t.pr = 'https://github.com/exadmax/demo/pull/7';
     Object.assign(t.phases, { work: 'ok', submit: 'ok', pr: 'ok' }); hist(t, t.assignee, tr('mock.sent_for_review')); }),
-  AnswerTask: (id, ans) => { const t = findTask(id); hist(t, 'user', tr('mock.reply', { p1: ans })); t.question = ''; handlers.RunTask(id); },
+  AnswerTask: (id, ans) => { const t = findTask(id); hist(t, 'user', tr('mock.reply', { p1: ans })); const reviewing = t.status === 'review'; const owner = t.block?.agent; t.question = ''; t.block = null; if (reviewing) handlers.ReviewTask(id, owner); else handlers.RunTask(id); },
   DelegateTask: (id, to) => { const t = findTask(id); t.assignee = to; t.question = ''; hist(t, 'user', tr('mock.delegated_to', { p1: to })); handlers.RunTask(id); },
-  ReviewTask: (id) => work(id, (t) => { t.approved = !!t.branch; t.status = t.branch ? 'review' : 'done'; t.phases.work = 'ok'; t.phases.review = 'ok'; t.phases.verdict = 'ok'; t.verdicts = ['revisor:approve']; hist(t, 'revisor', tr('mock.review_approved')); }),
+  ReviewTask: (id, owner) => work(id, (t) => { t.approved = !!t.branch; t.status = t.branch ? 'review' : 'done'; t.phases.work = 'ok'; t.phases.review = 'ok'; t.phases.verdict = 'ok'; t.verdicts = ['revisor:approve']; hist(t, owner || t.reviewer || 'revisor', tr('mock.review_approved')); }, 'review', owner || findTask(id).reviewer || 'revisor'),
   GenerateTasks: (agent, objective, sprint) => { const version = generation; fakeRun(agent, tr('mock.plan', { p1: objective }));
     setTimeout(() => { if (version !== generation) return; [tr('mock.map_the_module'), tr('mock.write_the_tests'), tr('mock.port_and_review')].forEach((title) => addTask({ title: `${title}: ${objective}`, sprint, assignee: 'engenheiro', origin: `agent:${agent}`, proposed: true }, agent)); changed(); }, 2500); },
   MergeTask: (id) => { const t = findTask(id); t.status = 'done'; t.phases.merge = 'ok'; hist(t, 'user', tr('mock.merged')); changed(); },

@@ -107,6 +107,7 @@ func (a *App) Board() BoardView {
 		}
 	}
 	for _, tk := range b.Tasks {
+		tk.Block = tk.ResumeBlock()
 		tv := TaskView{Task: tk, StatusLabel: tk.Status.Label(), Running: running[tk.ID]}
 		tv.History = make([]tasks.Event, len(tk.History))
 		for i, e := range tk.History { // the UI shows What: render it in the current language
@@ -216,10 +217,17 @@ func (a *App) noteRoute(planned string, r route) {
 
 // RunTask hands the task to its assignee. The result moves the task: done work goes to review,
 // a final question blocks it, a failure stays in progress with the reason in the history.
-func (a *App) RunTask(id string) error { return a.runTask(id, "", 0) }
+func (a *App) RunTask(id string) error {
+	a.fmu.Lock()
+	defer a.fmu.Unlock()
+	return a.runTask(id, "", 0)
+}
 
 // runTask runs the task once; switches counts the hops already made to another model or the reserve.
 func (a *App) runTask(id, note string, switches int) error {
+	return a.runTaskAs(id, note, switches, "", nil)
+}
+func (a *App) runTaskAs(id, note string, switches int, agent string, reply *taskReply) error {
 	if err := a.flowBusy(id); err != nil {
 		return err
 	}
@@ -228,6 +236,12 @@ func (a *App) runTask(id, note string, switches int) error {
 		t, ok := b.Task(id)
 		if !ok {
 			return i18n.Err("app.task_not_found", id)
+		}
+		if t.Blocked() && reply == nil {
+			return i18n.Err("flow.waiting_answer", id)
+		}
+		if open := b.DepsOpen(t); len(open) > 0 {
+			return i18n.Err("tasks.deps_open", id, strings.Join(open, ", "))
 		}
 		if t.Assignee == "" {
 			return i18n.Err("tasks.no_assignee", id)
@@ -240,7 +254,10 @@ func (a *App) runTask(id, note string, switches int) error {
 	}); err != nil {
 		return err
 	}
-	r, err := a.agentFor(tk.Assignee, id)
+	if agent == "" {
+		agent = tk.Assignee
+	}
+	r, err := a.agentFor(agent, id)
 	if err != nil {
 		return err
 	}
@@ -258,13 +275,20 @@ func (a *App) runTask(id, note string, switches int) error {
 			return err
 		}
 	}
-	if err := a.board(func(b *tasks.Board) error { return b.Start(id, ag.ID, time.Now()) }); err != nil {
-		return err
+	admit := func() error {
+		return a.board(func(b *tasks.Board) error {
+			if err := reply.record(b, id); err != nil {
+				return err
+			}
+			return b.Start(id, ag.ID, time.Now())
+		})
 	}
 	a.warn(id, st.Mark(id, "start", "ok", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Detail: workDir}))
 	a.warn(id, st.Mark(id, "work", "running", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Model: model}))
 	a.setTaskRun(id, true)
-	err = a.launch(ag.ID, ag.Client, model, prompt, fmt.Sprintf("[%s] %s", id, tk.Title), id, workDir, func(o Outcome) {
+	err = a.launchSession(ag.ID, ag.Client, model, prompt, fmt.Sprintf("[%s] %s", id, tk.Title), id, workDir, admit, func(o Outcome) {
+		a.fmu.Lock()
+		defer a.fmu.Unlock()
 		a.setTaskRun(id, false)
 		defer a.kick() // the work is handed on: review, a retry or the director
 		now := time.Now()
@@ -274,23 +298,26 @@ func (a *App) runTask(id, note string, switches int) error {
 			a.warn(id, st.Mark(id, "work", "failed", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Model: model, Detail: string(o.Kind)}))
 			if err := a.runTask(id, note, switches+1); err != nil {
 				a.warn(id, a.board(func(b *tasks.Board) error {
-					return b.Ask(id, ag.ID, i18n.T("tasks.failed_no_switch", o.Kind, err), now)
+					return b.Wait(id, ag.ID, i18n.T("tasks.failed_no_switch", o.Kind, err), tasks.Block{Kind: "failure"}, now)
 				}))
 			}
 		case o.Kind != "":
 			a.warn(id, st.Mark(id, "work", "failed", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Model: model, Detail: string(o.Kind)}))
 			a.warn(id, a.board(func(b *tasks.Board) error {
-				return b.Ask(id, ag.ID, i18n.T("tasks.failed", o.Kind, failure.Help(o.Kind)), now)
+				return b.Wait(id, ag.ID, i18n.T("tasks.failed", o.Kind, failure.Help(o.Kind)), tasks.Block{Kind: "failure"}, now)
 			}))
 		case o.Question != "":
 			a.warn(id, st.Mark(id, "work", "blocked", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Model: model, Detail: "pergunta"}))
-			a.warn(id, a.board(func(b *tasks.Board) error { return b.Ask(id, ag.ID, o.Question, now) }))
+			a.waitQuestion(tk, ag.ID, "work", o.Final, workDir, reply)
 		default:
 			a.warn(id, st.Mark(id, "work", "ok", store.PhaseInfo{Agent: ag.ID, Client: ag.Client, Model: model}))
 			if repo != nil {
-				a.gitSubmit(repo, st, id, ag.ID, o.Final)
+				if err := a.gitSubmit(repo, st, id, ag.ID, o.Final); err != nil {
+					a.warn(id, a.board(func(b *tasks.Board) error { return b.SubmissionFailed(id, ag.ID, o.Final, err.Error(), now) }))
+					return
+				}
 			}
-			a.warn(id, a.board(func(b *tasks.Board) error { return b.Submit(id, ag.ID, oneLine(o.Final), now) }))
+			a.warn(id, a.board(func(b *tasks.Board) error { return b.Submit(id, ag.ID, strings.TrimSpace(o.Final), now) }))
 		}
 	})
 	if err != nil {
@@ -302,31 +329,86 @@ func (a *App) runTask(id, note string, switches int) error {
 
 // AnswerTask answers the agent's question (or the failure) and puts it back to work.
 func (a *App) AnswerTask(id, answer string) error {
+	a.fmu.Lock()
+	defer a.fmu.Unlock()
+	return a.resume(id, human, answer)
+}
+
+type taskReply struct{ by, answer string }
+
+func (r *taskReply) record(b *tasks.Board, id string) error {
+	if r == nil {
+		return nil
+	}
+	return b.Answer(id, r.by, r.answer, time.Now())
+}
+
+func (a *App) resume(id, by, answer string) error {
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		return i18n.Err("tasks.write_answer")
 	}
-	var question string
+	if err := a.flowBusy(id); err != nil {
+		return err
+	}
+	var tk tasks.Task
 	if err := a.board(func(b *tasks.Board) error {
-		t, _ := b.Task(id)
-		question = t.Question
-		return b.Answer(id, human, answer, time.Now())
+		tk, _ = b.Task(id)
+		if !tk.Blocked() {
+			return i18n.Err("tasks.no_pending_question", id)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	note := i18n.T("prompt.user_answer", answer)
-	if question != "" {
-		note = i18n.T("prompt.you_asked", question, note)
+	tk.Block = tk.ResumeBlock()
+	reply := &taskReply{by, answer}
+	note := i18n.T("prompt.you_asked", tk.Question, fmt.Sprintf("%s: %s", by, answer))
+	var err error
+	switch {
+	case tk.Block.Stage == "submit":
+		repo := a.gitRepo()
+		if repo == nil {
+			err = i18n.Err("git.flow_off")
+		} else {
+			err = a.gitSubmit(repo, a.store, id, tk.Block.Agent, tk.Summary)
+			if err == nil {
+				err = a.board(func(b *tasks.Board) error {
+					if err := reply.record(b, id); err != nil {
+						return err
+					}
+					return b.Submit(id, tk.Block.Agent, tk.Summary, time.Now())
+				})
+			}
+		}
+		if err == nil {
+			a.kick()
+		}
+	case tk.Status == tasks.Review:
+		err = a.reviewTask(id, note, tk.Block.Agent, reply)
+	default:
+		err = a.runTaskAs(id, note, 0, tk.Block.Agent, reply)
 	}
-	return a.runTask(id, note, 0)
+	return err
 }
 
 // DelegateTask passes the task to another agent and starts it there.
 func (a *App) DelegateTask(id, to, note string) error {
+	a.fmu.Lock()
+	defer a.fmu.Unlock()
+	if err := a.flowBusy(id); err != nil {
+		return err
+	}
 	if _, err := a.agentFor(to, id); err != nil {
 		return err
 	}
-	if err := a.board(func(b *tasks.Board) error { return b.Delegate(id, to, human, time.Now()) }); err != nil {
+	if err := a.board(func(b *tasks.Board) error {
+		t, _ := b.Task(id)
+		if t.Blocked() {
+			return i18n.Err("flow.waiting_answer", id)
+		}
+		return b.Delegate(id, to, human, time.Now())
+	}); err != nil {
 		return err
 	}
 	if strings.TrimSpace(note) != "" {
@@ -337,6 +419,11 @@ func (a *App) DelegateTask(id, to, note string) error {
 
 // ReviewTask asks a reviewer (the task's, or one picked from another client) to approve or not.
 func (a *App) ReviewTask(id string) error {
+	a.fmu.Lock()
+	defer a.fmu.Unlock()
+	return a.reviewTask(id, "", "", nil)
+}
+func (a *App) reviewTask(id, note, resumeAgent string, reply *taskReply) error {
 	if err := a.flowBusy(id); err != nil {
 		return err
 	}
@@ -346,7 +433,7 @@ func (a *App) ReviewTask(id string) error {
 		if !ok {
 			return i18n.Err("app.task_not_found", id)
 		}
-		if t.Status != tasks.Review {
+		if (t.Blocked() && reply == nil) || t.Approved || len(b.DepsOpen(t)) > 0 || t.Status != tasks.Review {
 			return i18n.Err("tasks.not_in_review", id)
 		}
 		tk = t
@@ -366,6 +453,9 @@ func (a *App) ReviewTask(id string) error {
 		worker = a.clientOf(tk.Assignee)
 	}
 	revID := tk.Reviewer
+	if resumeAgent != "" {
+		revID = resumeAgent
+	}
 	if revID != "" && a.clientOf(revID) == worker {
 		a.push(Line{Agent: id, Kind: "info", Text: i18n.T("tasks.same_client_reviewer", revID, worker)})
 		revID = ""
@@ -386,7 +476,7 @@ func (a *App) ReviewTask(id string) error {
 	rev, model := r.agent, r.model
 	a.noteRoute(revID, r)
 	a.mu.Lock()
-	prompt := a.promptLocked(rev, reviewPrompt(tk))
+	prompt := a.promptLocked(rev, reviewPrompt(tk)+"\n"+note)
 	st := a.store
 	a.mu.Unlock()
 	repo, workDir := a.gitRepo(), ""
@@ -398,7 +488,13 @@ func (a *App) ReviewTask(id string) error {
 	}
 	a.warn(id, st.Mark(id, "review", "running", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Model: model}))
 	a.setTaskRun(id, true)
-	err = a.launch(rev.ID, rev.Client, model, prompt, i18n.T("tasks.review_label", id), id, workDir, func(o Outcome) {
+	var admit func() error
+	if reply != nil {
+		admit = func() error { return a.board(func(b *tasks.Board) error { return reply.record(b, id) }) }
+	}
+	err = a.launchSession(rev.ID, rev.Client, model, prompt, i18n.T("tasks.review_label", id), id, workDir, admit, func(o Outcome) {
+		a.fmu.Lock()
+		defer a.fmu.Unlock()
 		a.setTaskRun(id, false)
 		defer a.kick() // approved goes to merge, changes go back to the assignee
 		now := time.Now()
@@ -406,15 +502,20 @@ func (a *App) ReviewTask(id string) error {
 			a.warn(id, st.Mark(id, "review", "failed", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Model: model, Detail: string(o.Kind)}))
 			// without this the flow would retry the review forever: the director sees the failure
 			a.warn(id, a.board(func(b *tasks.Board) error {
-				return b.Ask(id, rev.ID, i18n.T("tasks.failed", o.Kind, failure.Help(o.Kind)), now)
+				return b.Wait(id, rev.ID, i18n.T("tasks.failed", o.Kind, failure.Help(o.Kind)), tasks.Block{Kind: "failure"}, now)
 			}))
 			return
 		}
-		approve, note, ok := parseVerdict(o.Final)
+		if o.Question != "" {
+			a.warn(id, st.Mark(id, "review", "blocked", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Detail: o.Question}))
+			a.waitQuestion(tk, rev.ID, "review", o.Final, workDir, reply)
+			return
+		}
+		approve, _, ok := parseVerdict(o.Final)
 		if !ok {
 			a.warn(id, st.Mark(id, "review", "blocked", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Detail: "sem parecer"}))
 			a.warn(id, a.board(func(b *tasks.Board) error {
-				return b.Ask(id, rev.ID, i18n.T("tasks.unclear_verdict", oneLine(o.Final)), now)
+				return b.Wait(id, rev.ID, i18n.T("tasks.unclear_verdict", o.Final), tasks.Block{Kind: "failure"}, now)
 			}))
 			return
 		}
@@ -424,13 +525,14 @@ func (a *App) ReviewTask(id string) error {
 		}
 		a.warn(id, st.Mark(id, "review", "ok", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Model: model}))
 		a.warn(id, st.Mark(id, "verdict", "ok", store.PhaseInfo{Agent: rev.ID, Verdict: verdict}))
-		a.warn(id, a.board(func(b *tasks.Board) error { return b.Review(id, rev.ID, approve, note, now) }))
+		a.warn(id, a.board(func(b *tasks.Board) error { return b.Review(id, rev.ID, approve, o.Final, now) }))
 		if !approve {
 			a.warn(id, st.Mark(id, "work", "pending", store.PhaseInfo{Detail: i18n.T("tasks.review_asked_changes")}))
 		}
 	})
 	if err != nil {
 		a.setTaskRun(id, false)
+		a.warn(id, st.Mark(id, "review", "failed", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Detail: err.Error()}))
 	}
 	return err
 }
@@ -552,12 +654,13 @@ func taskPrompt(t tasks.Task, note string) string {
 	if note != "" {
 		b.WriteString(note + "\n")
 	}
+	b.WriteString(reportContext(t))
 	b.WriteString(i18n.T("prompt.do_task"))
 	return b.String()
 }
 
 func reviewPrompt(t tasks.Task) string {
-	return i18n.T("prompt.review", t.ID, t.Title, orDash(t.Done), orDash(t.Summary))
+	return i18n.T("prompt.review", t.ID, t.Title, orDash(t.Done), orDash(t.Summary)) + reportContext(t)
 }
 
 // verdictRe tolerates markdown around the keyword ("**APPROVED** - ok", "> CHANGES: ...") and accepts the
@@ -589,4 +692,76 @@ func orDash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+func reportContext(t tasks.Task) string {
+	var buf strings.Builder
+	for _, h := range t.Handoffs {
+		fmt.Fprintf(&buf, "\n[%s / %s]\n%s\n", h.Stage, h.Agent, h.Report)
+	}
+	for _, e := range t.History {
+		if e.Key == "tasks.event.answer" || e.Key == "tasks.event.question" {
+			fmt.Fprintf(&buf, "\n[%s] %s\n", e.By, e.Text())
+		}
+	}
+	buf.WriteString(i18n.T("prompt.handoff", t.Assignee, t.Reviewer))
+	return buf.String()
+}
+
+// Only a named participant already assigned to the card may provide factual evidence.
+// A peer can decline. A second consultation in the same stage needs human attention.
+func (a *App) waitQuestion(t tasks.Task, from, stage, question, workDir string, reply *taskReply) {
+	block := tasks.Block{Kind: "question", Stage: stage, Agent: from}
+	lines := strings.Split(strings.TrimSpace(question), "\n")
+	fields := strings.Fields(lines[len(lines)-1])
+	peer := ""
+	if len(fields) > 2 && fields[0] == "ASK_FACT" {
+		candidate := strings.TrimSuffix(fields[1], ":")
+		if candidate != from && (candidate == t.Assignee || candidate == t.Reviewer) {
+			peer = candidate
+		}
+	}
+	for i := len(t.History) - 1; i >= 0; i-- {
+		e := t.History[i]
+		if strings.HasPrefix(e.Key, "tasks.event.review_changes") || e.Key == "tasks.event.submitted" {
+			break
+		}
+		if e.Key == "tasks.event.peer_evidence" || e.Key == "tasks.event.answer" && e.By != human {
+			peer = ""
+			break
+		}
+	}
+	if err := a.board(func(b *tasks.Board) error { return b.Wait(t.ID, from, question, block, time.Now()) }); err != nil {
+		a.warn(t.ID, err)
+		return
+	}
+	if peer == "" || (reply != nil && reply.by != human) {
+		return
+	}
+	r, err := a.agentFor(peer, t.ID)
+	if err != nil || r.agent.ID != peer {
+		return
+	}
+	a.mu.Lock()
+	prompt := a.promptLocked(r.agent, i18n.T("prompt.consult", t.ID, question)+reportContext(t))
+	a.mu.Unlock()
+	a.setTaskRun(t.ID, true)
+	err = a.launch(peer, r.agent.Client, r.model, prompt, t.Title, t.ID, workDir, func(o Outcome) {
+		a.fmu.Lock()
+		defer a.fmu.Unlock()
+		a.setTaskRun(t.ID, false)
+		defer a.kick()
+		fact, ok := strings.CutPrefix(strings.TrimSpace(o.Final), "FACT:")
+		if o.Kind == "" && o.Question == "" && ok && strings.TrimSpace(fact) != "" {
+			if err := a.board(func(b *tasks.Board) error { return b.PeerEvidence(t.ID, peer, fact, time.Now()) }); err != nil {
+				a.warn(t.ID, err)
+				return
+			}
+			a.warn(t.ID, a.resume(t.ID, peer, fact))
+		}
+	})
+	if err != nil {
+		a.setTaskRun(t.ID, false)
+		a.warn(t.ID, err)
+	}
 }

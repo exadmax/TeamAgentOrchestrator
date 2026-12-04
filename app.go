@@ -418,6 +418,11 @@ type Outcome struct {
 // where the agent works ("" = the project folder; a task with git gets its worktree);
 // done, if not nil, runs after the session is recorded.
 func (a *App) launch(agentID, clientID, model, fullPrompt, shown, task, workDir string, done func(Outcome)) error {
+	return a.launchSession(agentID, clientID, model, fullPrompt, shown, task, workDir, nil, done)
+}
+
+// admit persists the board transition after reserving the CLI and before it can run.
+func (a *App) launchSession(agentID, clientID, model, fullPrompt, shown, task, workDir string, admit func() error, done func(Outcome)) error {
 	c, ok := clients.Find(a.catalog, clientID)
 	if !ok {
 		return i18n.Err("app.client_unknown", clientID)
@@ -440,6 +445,15 @@ func (a *App) launch(agentID, clientID, model, fullPrompt, shown, task, workDir 
 	dir, st := a.dir, a.store
 	a.mu.Unlock()
 
+	if admit != nil {
+		if err := admit(); err != nil {
+			cancel()
+			a.mu.Lock()
+			delete(a.runs, agentID)
+			a.mu.Unlock()
+			return err
+		}
+	}
 	run := strings.ReplaceAll(time.Now().Format("20060102-150405.000"), ".", "-")
 	logPath := filepath.Join(dir, stateDir, "logs", fmt.Sprintf("%s-%s-%s.log", agentID, clientID, run))
 	a.push(Line{Agent: agentID, Kind: "cmd", Text: clients.ShowArgv(clients.BuildArgv(c, "headless", shown, model))})

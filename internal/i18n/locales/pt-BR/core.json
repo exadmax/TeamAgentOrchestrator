@@ -1,4 +1,5 @@
 {
+  "tasks.event.peer_evidence": "Forneceu evidência: %s",
   "clients.npm_version": "npm view %s version: %w",
   "clients.npm_version_missing": "npm view %s version: no version in %q",
   "gitflow.command_failed": "falha ao executar %s: %w: %s",

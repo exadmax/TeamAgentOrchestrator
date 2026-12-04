@@ -75,7 +75,21 @@ func eventArgs(args []string) []any {
 	return out
 }
 
+type Block struct {
+	Kind  string `json:"kind"`
+	Stage string `json:"stage"`
+	Agent string `json:"agent"`
+}
+
+type Handoff struct {
+	Stage  string `json:"stage"`
+	Agent  string `json:"agent"`
+	Report string `json:"report"`
+}
+
 type Task struct {
+	Block    Block     `json:"block,omitzero"`
+	Handoffs []Handoff `json:"handoffs,omitempty"`
 	Branch   string    `json:"branch,omitempty"`
 	PR       string    `json:"pr,omitempty"`
 	Approved bool      `json:"approved,omitempty"`
@@ -137,6 +151,33 @@ func Load(dir string) (*Board, error) {
 	}
 	return b, nil
 }
+
+// ResumeBlock recovers the origin from older cards without rewriting imported board data.
+func (t Task) ResumeBlock() Block {
+	if t.Block.Stage != "" || !t.Blocked() {
+		return t.Block
+	}
+	by := "user"
+	for j := len(t.History) - 1; j >= 0; j-- {
+		if t.History[j].Key == "tasks.event.question" {
+			by = t.History[j].By
+			break
+		}
+	}
+	return t.originBlock("question", by)
+}
+
+func (t Task) originBlock(kind, by string) Block {
+	stage, agent := "work", t.Assignee
+	if t.Status == Review {
+		stage, agent = "review", t.Reviewer
+	}
+	if by != "" && by != "user" {
+		agent = by
+	}
+	return Block{Kind: kind, Stage: stage, Agent: agent}
+}
+
 func (b *Board) Save(dir string) error {
 	data, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
@@ -317,6 +358,7 @@ func (b *Board) AddTask(n NewTask, by string, now time.Time) (Task, error) {
 	return cloneTask(t), nil
 }
 func cloneTask(t Task) Task {
+	t.Handoffs = append([]Handoff(nil), t.Handoffs...)
 	t.History = append([]Event(nil), t.History...)
 	for i := range t.History {
 		t.History[i].Args = append([]string(nil), t.History[i].Args...)
@@ -411,10 +453,15 @@ func (b *Board) Start(id, by string, now time.Time) error {
 		t.Approved = false
 		t.Status = InProgress
 		t.Question = ""
+		t.Block = Block{}
 		return Event{Key: "tasks.event.started"}, nil
 	})
 }
 func (b *Board) Ask(id, by, question string, now time.Time) error {
+	return b.Wait(id, by, question, Block{Kind: "question"}, now)
+}
+
+func (b *Board) Wait(id, by, question string, block Block, now time.Time) error {
 	return b.mutate(id, by, now, func(t *Task) (Event, error) {
 		if e := require(t, Proposed, Ready, InProgress, Review); e != nil {
 			return Event{}, e
@@ -422,6 +469,10 @@ func (b *Board) Ask(id, by, question string, now time.Time) error {
 		if strings.TrimSpace(question) == "" {
 			return Event{}, i18n.Err("tasks.question_required")
 		}
+		if block.Stage == "" {
+			block = t.originBlock(block.Kind, by)
+		}
+		t.Block = block
 		t.Question = question
 		return Event{Key: "tasks.event.question", Args: []string{question}}, nil
 	})
@@ -435,8 +486,28 @@ func (b *Board) Answer(id, by, answer string, now time.Time) error {
 			return Event{}, i18n.Err("tasks.no_pending_question", id)
 		}
 		t.Question = ""
+		t.Block = Block{}
 		return Event{Key: "tasks.event.answer", Args: []string{answer}}, nil
 	})
+}
+
+// Keep the evidence on the card even if the origin session cannot be restarted.
+func (b *Board) PeerEvidence(id, by, fact string, now time.Time) error {
+	return b.mutate(id, by, now, func(t *Task) (Event, error) {
+		if !t.Blocked() {
+			return Event{}, i18n.Err("tasks.no_pending_question", id)
+		}
+		t.Handoffs = append(t.Handoffs, Handoff{Stage: t.Block.Stage, Agent: by, Report: fact})
+		return Event{Key: "tasks.event.peer_evidence", Args: []string{fact}}, nil
+	})
+}
+func (b *Board) SubmissionFailed(id, by, report, reason string, now time.Time) error {
+	if err := b.Wait(id, by, reason, Block{"failure", "submit", by}, now); err != nil {
+		return err
+	}
+	i, _ := b.taskIndex(id)
+	b.Tasks[i].Summary = report
+	return nil
 }
 func (b *Board) Submit(id, by, summary string, now time.Time) error {
 	return b.mutate(id, by, now, func(t *Task) (Event, error) {
@@ -445,6 +516,7 @@ func (b *Board) Submit(id, by, summary string, now time.Time) error {
 		}
 		t.Status = Review
 		t.Summary = summary
+		t.Handoffs = append(t.Handoffs, Handoff{"work", by, summary})
 		return Event{Key: "tasks.event.submitted"}, nil
 	})
 }
@@ -458,6 +530,7 @@ func (b *Board) Review(id, by string, approve bool, note string, now time.Time) 
 		t.Approved = false
 		t.Status = InProgress
 		t.Question = ""
+		t.Block = Block{}
 		if approve {
 			verdict = "approve"
 			what = Event{Key: "tasks.event.review_approved"}
@@ -465,9 +538,11 @@ func (b *Board) Review(id, by string, approve bool, note string, now time.Time) 
 			if t.Branch != "" {
 				t.Status = Review
 				t.Approved = true
+				t.Block = Block{Kind: "approval", Stage: "merge", Agent: "user"}
 				what = Event{Key: "tasks.event.review_merge_pending"}
 			}
 		}
+		t.Handoffs = append(t.Handoffs, Handoff{"review", by, note})
 		t.Verdicts = append(t.Verdicts, by+":"+verdict)
 		if note != "" {
 			what.Key += "_note"
@@ -585,6 +660,7 @@ func (b *Board) Merged(id, by string, now time.Time) error {
 			return Event{}, i18n.Err("tasks.approval_required", id)
 		}
 		t.Status = Done
+		t.Block = Block{}
 		return Event{Key: "tasks.event.merged"}, nil
 	})
 }

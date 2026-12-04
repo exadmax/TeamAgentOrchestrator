@@ -30,19 +30,20 @@ func TestNextFinishesOneCardAtATime(t *testing.T) {
 func TestNextStopsOnDirectorAndMerge(t *testing.T) {
 	b := &Board{}
 	a := mustTask(t, b, NewTask{})
-	mustTask(t, b, NewTask{})
+	other := mustTask(t, b, NewTask{})
 	mustTask(t, b, NewTask{Proposed: true})
 	check(t, b.Ask(a.ID, "x", "which db?", fixed))
-	if s := b.Next("", true); s.Action != ActAsk || s.Task.ID != a.ID {
-		t.Fatalf("a question pauses the flow: %+v", s)
+	if s := b.Next("", true); s.Action != ActRun || s.Task.ID != other.ID {
+		t.Fatalf("a question should yield to independent work: %+v", s)
 	}
+	check(t, b.SetDeps(other.ID, []string{a.ID}, "user", fixed))
 	check(t, b.Answer(a.ID, "user", "sqlite", fixed))
 	check(t, b.Start(a.ID, "x", fixed))
 	check(t, b.SetGit(a.ID, "tao/t001", "", "x", fixed))
 	check(t, b.Submit(a.ID, "x", "ok", fixed))
 	check(t, b.Review(a.ID, "r", true, "", fixed))
-	if s := b.Next("", true); s.Action != ActMerge {
-		t.Fatalf("approved branch merges: %+v", s)
+	if s := b.Next("", true); s.Action != ActAsk {
+		t.Fatalf("approval requires a human merge: %+v", s)
 	}
 	if s := b.Next("", false); s.Action != ActAsk {
 		t.Fatalf("without auto merge the director merges: %+v", s)
@@ -75,5 +76,18 @@ func TestDepsAndEscalation(t *testing.T) {
 	check(t, b.Answer(a.ID, "user", "go on", fixed))
 	if s := b.Next("", true); s.Action != ActRun {
 		t.Fatalf("after the answer the work resumes: %+v", s)
+	}
+}
+
+// A legacy/imported dangling edge must also block dispatch, even when it bypassed SetDeps.
+func TestDanglingDependencyStaysBlocked(t *testing.T) {
+	b := &Board{}
+	card := mustTask(t, b, NewTask{})
+	b.Tasks[0].Deps = []string{"missing"}
+	if step := b.Next("", false); step.Action != ActIdle {
+		t.Fatalf("scheduled invalid dependency: %+v", step)
+	}
+	if err := b.Start(card.ID, "worker", fixed); err == nil {
+		t.Fatal("manually started a card with a missing dependency")
 	}
 }

@@ -1,0 +1,40 @@
+#!/bin/sh
+. "$(dirname "$0")/trace.sh"
+[ "$1" = exec ] && [ "$2" = --json ] || exit 2
+printf '%s\n' '{"type":"thread.started","thread_id":"fixture-worker"}' '{"type":"turn.started"}'
+case "$prompt" in
+  *'Graph card '*)
+    card=$(basename "$PWD")
+    case "$prompt" in *"$card"*) :;; *) exit 3;; esac
+    case "$card" in
+      T002|T004) test -f T001.txt;;
+      T003) test -f T002.txt;;
+      T005) test -f T003.txt && test -f T004.txt || exit 3;;
+    esac
+    echo "$card" > "$card.txt"
+    echo "$card-work" >> "$CALL_LOG"
+    msg="verified $card.txt";;
+  *'Provide factual evidence'*)
+    echo peer >> "$CALL_LOG"
+    test -f change.txt
+    msg='FACT: fixture 42';;
+  *'Card B'*)
+    echo B-work >> "$CALL_LOG"
+    msg='B complete';;
+  *'Card A'*)
+    echo A-work >> "$CALL_LOG"
+    case "$prompt" in
+      *'repair item two'*)
+        printf '%s\n' CSV HEADER > change.txt
+        grep -qx HEADER change.txt
+        msg='fixed both: added CSV header\ncheck-header: PASS';;
+      *)
+        echo CSV > change.txt
+        grep -qx CSV change.txt
+        msg='check-output: PASS\nchange.txt contains CSV';;
+    esac;;
+  *) exit 2;;
+esac
+printf '%s' "$msg" > "$trace/reply"
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "$msg"
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":4}}'
