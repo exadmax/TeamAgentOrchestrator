@@ -1,4 +1,8 @@
 {
+  "git.review_stale": "Revise o commit atual antes do merge.",
+  "git.review_dirty": "Faça commit ou guarde as alterações da worktree antes da revisão.",
+  "git.review_wrong_branch": "A worktree está em outra branch.",
+  "tasks.event.review_invalidated": "A aprovação expirou. É necessária uma nova revisão.",
   "prompt.handoff": "\nRegistre resultado, evidência/testes e correções pendentes. Executor: %s. Revisor designado: %s. Para um fato do projeto, termine com ASK_FACT <id-designado>: <pergunta>? Decisões de escopo e merge exigem o usuário.",
   "prompt.consult": "Forneça evidência factual para o card %s. Pergunta: %s. Responda FACT: seguido da informação verificada, ou DEFER se exigir decisão de escopo, aprovação ou julgamento. Não altere arquivos.",
   "app.agent_busy": "este agente já está trabalhando; aguarde ou pare a sessão",

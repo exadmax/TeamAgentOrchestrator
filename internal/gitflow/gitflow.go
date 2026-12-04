@@ -310,10 +310,44 @@ func (r *Repo) cleanBase(ctx context.Context, base string) bool {
 	}
 	return true
 }
-func (r *Repo) Merge(ctx context.Context, taskID, branch, prURL, message string) error {
+
+// ReviewHead identifies the committed contents visible to the reviewer.
+func (r *Repo) ReviewHead(ctx context.Context, dir, branch string) (string, error) {
+	ref, err := r.git(ctx, dir, "symbolic-ref", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if ref != "refs/heads/"+branch {
+		return "", i18n.Err("git.review_wrong_branch")
+	}
+	dirty, err := r.git(ctx, dir, "status", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	if dirty != "" {
+		return "", i18n.Err("git.review_dirty")
+	}
+	return r.git(ctx, dir, "rev-parse", "HEAD")
+}
+
+func (r *Repo) BranchHead(ctx context.Context, branch string) (string, error) {
+	return r.git(ctx, r.Dir, "rev-parse", "--verify", "refs/heads/"+branch)
+}
+
+func (r *Repo) Merge(ctx context.Context, taskID, branch, prURL, message, reviewed string) error {
+	head, err := r.BranchHead(ctx, branch)
+	if err != nil {
+		return err
+	}
+	if head != reviewed {
+		return i18n.Err("git.review_stale")
+	}
 	base := r.base(ctx)
-	if prURL != "" && r.HasGh() {
-		if _, err := r.run(ctx, r.Dir, "gh", "pr", "merge", prURL, "--merge", "--delete-branch=false"); err != nil {
+	if prURL != "" {
+		if !r.HasGh() {
+			return i18n.Err("gitflow.gh_missing")
+		}
+		if _, err := r.run(ctx, r.Dir, "gh", "pr", "merge", prURL, "--merge", "--delete-branch=false", "--match-head-commit", reviewed); err != nil {
 			return err
 		}
 		if r.cleanBase(ctx, base) {
@@ -323,7 +357,7 @@ func (r *Repo) Merge(ctx context.Context, taskID, branch, prURL, message string)
 		if !r.cleanBase(ctx, base) {
 			return i18n.Err("gitflow.local_merge_requires_clean_base", base)
 		}
-		if _, err := r.git(ctx, r.Dir, "merge", "--no-ff", "-m", message, branch); err != nil {
+		if _, err := r.git(ctx, r.Dir, "merge", "--no-ff", "-m", message, reviewed); err != nil {
 			return err
 		}
 		if r.HasRemote(ctx) {
@@ -332,17 +366,14 @@ func (r *Repo) Merge(ctx context.Context, taskID, branch, prURL, message string)
 			}
 		}
 	}
-	_ = r.Remove(ctx, taskID, branch)
-	return nil
-}
-func (r *Repo) Remove(ctx context.Context, taskID, branch string) error {
-	_, err := r.git(ctx, r.Dir, "worktree", "remove", "--force", r.WorktreePath(taskID))
-	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "not a working tree") {
-		return err
-	}
-	_, _ = r.git(ctx, r.Dir, "branch", "-D", branch)
-	if r.HasRemote(ctx) {
-		_, _ = r.git(ctx, r.Dir, "push", "origin", "--delete", branch)
+	// A newer branch tip or uncommitted files still belong to the operator.
+	if tip, e := r.git(ctx, r.Dir, "rev-parse", "refs/heads/"+branch); e == nil && tip == reviewed {
+		if _, e = r.git(ctx, r.Dir, "worktree", "remove", r.WorktreePath(taskID)); e == nil {
+			if _, e = r.git(ctx, r.Dir, "update-ref", "-d", "refs/heads/"+branch, reviewed); e == nil && r.HasRemote(ctx) {
+				ref := "refs/heads/" + branch
+				_, _ = r.git(ctx, r.Dir, "push", "--force-with-lease="+ref+":"+reviewed, "origin", ":"+ref)
+			}
+		}
 	}
 	return nil
 }

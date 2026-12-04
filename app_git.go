@@ -183,8 +183,16 @@ func hostedRemote(ctx context.Context, repo *gitflow.Repo) bool {
 	return err == nil && (strings.Contains(url, "://") || strings.Contains(url, "@"))
 }
 
+func reviewHead(repo *gitflow.Repo, dir, branch string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	return repo.ReviewHead(ctx, dir, branch)
+}
+
 // MergeTask integrates an approved task: the PR on GitHub when there is one, else a local merge.
 func (a *App) MergeTask(id string) error {
+	a.fmu.Lock()
+	defer a.fmu.Unlock()
 	repo := a.gitRepo()
 	if repo == nil {
 		return i18n.Err("git.flow_off")
@@ -195,7 +203,7 @@ func (a *App) MergeTask(id string) error {
 		switch {
 		case !ok:
 			return i18n.Err("app.task_not_found", id)
-		case !t.Approved:
+		case t.Archived || t.Status != tasks.Review || !t.Approved:
 			return i18n.Err("git.not_approved", id)
 		case t.Branch == "":
 			return i18n.Err("git.no_branch", id)
@@ -210,7 +218,18 @@ func (a *App) MergeTask(id string) error {
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	if err := repo.Merge(ctx, id, tk.Branch, tk.PR, fmt.Sprintf("Merge %s: %s", id, tk.Title)); err != nil {
+	tip, err := repo.BranchHead(ctx, tk.Branch)
+	if err != nil {
+		return err
+	}
+	if tk.ReviewedCommit == "" || tip != tk.ReviewedCommit {
+		if err := a.board(func(b *tasks.Board) error { return b.InvalidateApproval(id, human, time.Now()) }); err != nil {
+			return err
+		}
+		a.kick()
+		return i18n.Err("git.review_stale")
+	}
+	if err := repo.Merge(ctx, id, tk.Branch, tk.PR, fmt.Sprintf("Merge %s: %s", id, tk.Title), tk.ReviewedCommit); err != nil {
 		a.warn(id, st.Mark(id, "merge", "failed", store.PhaseInfo{Detail: err.Error()}))
 		go func() { a.emit("board", a.Board()) }()
 		return err

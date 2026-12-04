@@ -88,28 +88,29 @@ type Handoff struct {
 }
 
 type Task struct {
-	Block    Block     `json:"block,omitzero"`
-	Handoffs []Handoff `json:"handoffs,omitempty"`
-	Branch   string    `json:"branch,omitempty"`
-	PR       string    `json:"pr,omitempty"`
-	Approved bool      `json:"approved,omitempty"`
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	Done     string    `json:"done"`
-	Assignee string    `json:"assignee"`
-	Reviewer string    `json:"reviewer,omitempty"`
-	Sprint   string    `json:"sprint,omitempty"`
-	Deps     []string  `json:"deps,omitempty"`
-	Status   Status    `json:"status"`
-	Priority Priority  `json:"priority"`
-	Origin   string    `json:"origin"`
-	Question string    `json:"question,omitempty"`
-	Summary  string    `json:"summary,omitempty"`
-	Verdicts []string  `json:"verdicts,omitempty"`
-	Archived bool      `json:"archived,omitempty"`
-	Created  time.Time `json:"created"`
-	Updated  time.Time `json:"updated"`
-	History  []Event   `json:"history,omitempty"`
+	ReviewedCommit string    `json:"reviewed_commit,omitempty"`
+	Block          Block     `json:"block,omitzero"`
+	Handoffs       []Handoff `json:"handoffs,omitempty"`
+	Branch         string    `json:"branch,omitempty"`
+	PR             string    `json:"pr,omitempty"`
+	Approved       bool      `json:"approved,omitempty"`
+	ID             string    `json:"id"`
+	Title          string    `json:"title"`
+	Done           string    `json:"done"`
+	Assignee       string    `json:"assignee"`
+	Reviewer       string    `json:"reviewer,omitempty"`
+	Sprint         string    `json:"sprint,omitempty"`
+	Deps           []string  `json:"deps,omitempty"`
+	Status         Status    `json:"status"`
+	Priority       Priority  `json:"priority"`
+	Origin         string    `json:"origin"`
+	Question       string    `json:"question,omitempty"`
+	Summary        string    `json:"summary,omitempty"`
+	Verdicts       []string  `json:"verdicts,omitempty"`
+	Archived       bool      `json:"archived,omitempty"`
+	Created        time.Time `json:"created"`
+	Updated        time.Time `json:"updated"`
+	History        []Event   `json:"history,omitempty"`
 }
 
 func (t Task) Blocked() bool { return t.Question != "" }
@@ -450,6 +451,7 @@ func (b *Board) Start(id, by string, now time.Time) error {
 		if open := b.DepsOpen(*t); len(open) > 0 {
 			return Event{}, i18n.Err("tasks.deps_open", t.ID, strings.Join(open, ", "))
 		}
+		t.ReviewedCommit = ""
 		t.Approved = false
 		t.Status = InProgress
 		t.Question = ""
@@ -521,12 +523,29 @@ func (b *Board) Submit(id, by, summary string, now time.Time) error {
 	})
 }
 func (b *Board) Review(id, by string, approve bool, note string, now time.Time) error {
+	return b.ReviewRevision(id, by, approve, note, "", now)
+}
+
+func (b *Board) InvalidateApproval(id, by string, now time.Time) error {
+	return b.mutate(id, by, now, func(t *Task) (Event, error) {
+		if e := require(t, Review); e != nil {
+			return Event{}, e
+		}
+		t.Approved = false
+		t.ReviewedCommit = ""
+		t.Block = Block{}
+		return Event{Key: "tasks.event.review_invalidated"}, nil
+	})
+}
+
+func (b *Board) ReviewRevision(id, by string, approve bool, note, revision string, now time.Time) error {
 	return b.mutate(id, by, now, func(t *Task) (Event, error) {
 		if e := require(t, Review); e != nil {
 			return Event{}, e
 		}
 		verdict := "changes"
 		what := Event{Key: "tasks.event.review_changes"}
+		t.ReviewedCommit = ""
 		t.Approved = false
 		t.Status = InProgress
 		t.Question = ""
@@ -538,6 +557,7 @@ func (b *Board) Review(id, by string, approve bool, note string, now time.Time) 
 			if t.Branch != "" {
 				t.Status = Review
 				t.Approved = true
+				t.ReviewedCommit = revision
 				t.Block = Block{Kind: "approval", Stage: "merge", Agent: "user"}
 				what = Event{Key: "tasks.event.review_merge_pending"}
 			}
@@ -570,6 +590,7 @@ func (b *Board) Reopen(id, by, reason string, now time.Time) error {
 		}
 		t.Status = Ready
 		t.Archived = false
+		t.ReviewedCommit = ""
 		t.Approved = false
 		t.Verdicts = nil
 		return Event{Key: "tasks.event.reopened", Args: []string{reason}}, nil

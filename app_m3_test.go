@@ -104,6 +104,17 @@ func TestTaskGitFlowLocalMerge(t *testing.T) {
 	if b := a.Board(); b.Tasks[0].Status != tasks.Review || !b.Tasks[0].Approved || len(b.Tasks[0].Phases) != len(store.Phases) {
 		t.Fatalf("after approval: %+v", b.Tasks[0])
 	}
+	// Legacy approvals have no recorded revision. Require a fresh verdict.
+	if err := a.MergeTask("T001"); err == nil || a.Board().Tasks[0].Approved {
+		t.Fatal("unbound legacy approval survived")
+	}
+	revision, err := repo.BranchHead(context.Background(), a.Board().Tasks[0].Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.board(func(b *tasks.Board) error { return b.ReviewRevision("T001", "revisor", true, "", revision, now) }); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.MergeTask("T001"); err != nil {
 		t.Fatal(err)
 	}

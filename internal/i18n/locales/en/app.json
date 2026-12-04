@@ -1,4 +1,8 @@
 {
+  "git.review_stale": "Review the current commit before merging.",
+  "git.review_dirty": "Commit or set aside worktree changes before review.",
+  "git.review_wrong_branch": "The worktree is on another branch.",
+  "tasks.event.review_invalidated": "Approval expired; a new review is required.",
   "prompt.handoff": "\nRecord the result, evidence/tests and outstanding changes. Card assignee: %s. Assigned reviewer: %s. For an existing project fact only, end with ASK_FACT <assigned-agent-id>: <question>? Scope and merge decisions require the user.",
   "prompt.consult": "Provide factual evidence for card %s. Question: %s. Reply FACT: followed by verified information, or DEFER if scope, approval or judgment is required. Do not modify files.",
   "app.agent_busy": "this agent is already working; wait or stop the session",

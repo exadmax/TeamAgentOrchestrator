@@ -480,8 +480,16 @@ func (a *App) reviewTask(id, note, resumeAgent string, reply *taskReply) error {
 	st := a.store
 	a.mu.Unlock()
 	repo, workDir := a.gitRepo(), ""
+	revision := ""
+	if tk.Branch != "" && repo == nil {
+		return i18n.Err("git.flow_off")
+	}
 	if repo != nil && tk.Branch != "" {
 		if workDir, err = a.gitStart(repo, tk); err != nil {
+			return err
+		}
+		revision, err = reviewHead(repo, workDir, tk.Branch)
+		if err != nil {
 			return err
 		}
 		prompt += a.reviewContext(repo, tk)
@@ -506,6 +514,17 @@ func (a *App) reviewTask(id, note, resumeAgent string, reply *taskReply) error {
 			}))
 			return
 		}
+		if revision != "" {
+			current, err := reviewHead(repo, workDir, tk.Branch)
+			if err == nil && current != revision {
+				err = i18n.Err("git.review_stale")
+			}
+			if err != nil {
+				a.warn(id, st.Mark(id, "review", "blocked", store.PhaseInfo{Agent: rev.ID, Detail: err.Error()}))
+				a.warn(id, a.board(func(b *tasks.Board) error { return b.Wait(id, rev.ID, err.Error(), tasks.Block{Kind: "failure"}, now) }))
+				return
+			}
+		}
 		if o.Question != "" {
 			a.warn(id, st.Mark(id, "review", "blocked", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Detail: o.Question}))
 			a.waitQuestion(tk, rev.ID, "review", o.Final, workDir, reply)
@@ -525,7 +544,7 @@ func (a *App) reviewTask(id, note, resumeAgent string, reply *taskReply) error {
 		}
 		a.warn(id, st.Mark(id, "review", "ok", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Model: model}))
 		a.warn(id, st.Mark(id, "verdict", "ok", store.PhaseInfo{Agent: rev.ID, Verdict: verdict}))
-		a.warn(id, a.board(func(b *tasks.Board) error { return b.Review(id, rev.ID, approve, o.Final, now) }))
+		a.warn(id, a.board(func(b *tasks.Board) error { return b.ReviewRevision(id, rev.ID, approve, o.Final, revision, now) }))
 		if !approve {
 			a.warn(id, st.Mark(id, "work", "pending", store.PhaseInfo{Detail: i18n.T("tasks.review_asked_changes")}))
 		}

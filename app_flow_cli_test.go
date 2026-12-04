@@ -337,3 +337,66 @@ func TestSprintDependencyGraph(t *testing.T) {
 		t.Fatalf("overlap marker: %v", err)
 	}
 }
+
+func TestReviewRemainsBoundToCommitAfterRestart(t *testing.T) {
+	dir := gitInit(t)
+	_, log, newApp := sprintFixtures(t, "commit")
+	a := newApp()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git: %s %v", out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	check(a.open(dir))
+	check(a.AddTask(tasks.NewTask{Title: "Card A", Assignee: "engenheiro"}))
+	check(a.StartFlow(false))
+	waitApproval := func() {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			b := a.Board()
+			if b.Flow.Waiting && b.Tasks[0].Approved {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("missing approval")
+	}
+	waitApproval()
+	a.StopFlow()
+	wt := filepath.Join(dir, ".tao", "worktrees", "T001")
+	check(os.WriteFile(filepath.Join(wt, "change.txt"), []byte("new scope\n"), 0644))
+	runGit(wt, "commit", "-am", "change after review")
+	base := runGit(dir, "rev-parse", "main")
+	a = newApp()
+	check(a.open(dir))
+	if err := a.MergeTask("T001"); err == nil {
+		t.Fatal("merged a different commit with the previous approval")
+	}
+	if runGit(dir, "rev-parse", "main") != base || a.Board().Tasks[0].Approved {
+		t.Fatal("stale approval survived")
+	}
+	check(a.StartFlow(false))
+	waitApproval()
+	if runGit(dir, "rev-parse", "main") != base {
+		t.Fatal("review auto-merged")
+	}
+	check(a.MergeTask("T001"))
+	if a.Board().Tasks[0].Status != tasks.Done || runGit(dir, "show", "main:change.txt") != "new scope" {
+		t.Fatal("manual merge missing")
+	}
+	calls, err := os.ReadFile(log)
+	check(err)
+	if string(calls) != "A-work\nA-review\nA-review\n" {
+		t.Fatalf("wrong resume: %s", calls)
+	}
+}

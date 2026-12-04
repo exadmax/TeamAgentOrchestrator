@@ -102,13 +102,13 @@ func TestWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("diff: %s %v", stat, err)
 	}
 	write(t, filepath.Join(r.Dir, "initial.txt"), "dirty\n")
-	if err := r.Merge(ctx, "T1", branch, "", "Merge feature"); err == nil || !strings.Contains(err.Error(), "no changes") {
+	if err := r.Merge(ctx, "T1", branch, "", "Merge feature", command(t, r.Dir, "rev-parse", branch)); err == nil || !strings.Contains(err.Error(), "no changes") {
 		t.Fatalf("dirty merge: %v", err)
 	}
 	command(t, r.Dir, "restore", "initial.txt")
 	write(t, filepath.Join(r.Dir, "tao.json"), "{}")
 	write(t, filepath.Join(r.Dir, "tao.tasks.json"), "{}")
-	if err := r.Merge(ctx, "T1", branch, "", "Merge feature"); err != nil {
+	if err := r.Merge(ctx, "T1", branch, "", "Merge feature", command(t, r.Dir, "rev-parse", branch)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(r.Dir, "feature.txt")); err != nil {
@@ -143,7 +143,7 @@ func TestRemote(t *testing.T) {
 	if command(t, remote, "rev-parse", "refs/heads/"+branch) != command(t, path, "rev-parse", "HEAD") {
 		t.Fatal("push failed")
 	}
-	if err := r.Merge(ctx, "T1", branch, "", "Merge remote feature"); err != nil {
+	if err := r.Merge(ctx, "T1", branch, "", "Merge remote feature", command(t, r.Dir, "rev-parse", branch)); err != nil {
 		t.Fatal(err)
 	}
 	if command(t, remote, "rev-parse", "main") != command(t, r.Dir, "rev-parse", "main") {
@@ -191,10 +191,10 @@ func TestGh(t *testing.T) {
 	if got, err := r.OpenPR(ctx, branch, "Title", "Body"); err != nil || got != prURL {
 		t.Fatalf("create PR: %q %v", got, err)
 	}
-	if err := r.Merge(ctx, "T1", branch, prURL, "Merge"); err != nil {
+	if err := r.Merge(ctx, "T1", branch, prURL, "Merge", command(t, r.Dir, "rev-parse", branch)); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pr", "merge", prURL, "--merge", "--delete-branch=false"}
+	want := []string{"pr", "merge", prURL, "--merge", "--delete-branch=false", "--match-head-commit", command(t, r.Dir, "rev-parse", "main")}
 	if !reflect.DeepEqual(calls[len(calls)-1], want) {
 		t.Fatalf("merge args: %v", calls)
 	}
@@ -231,5 +231,36 @@ func TestDefaultBasePrefersMainOverCurrentBranch(t *testing.T) {
 	command(t, r.Dir, "switch", "-c", "feature/x")
 	if got := r.DefaultBase(context.Background()); got != "main" {
 		t.Fatalf("DefaultBase = %q, want main", got)
+	}
+}
+
+// Advance the branch at the last possible moment, after Merge's initial check.
+func TestMergePinsRevisionDuringRefRace(t *testing.T) {
+	ctx := context.Background()
+	r := repository(t)
+	wt, branch := task(t, r)
+	write(t, filepath.Join(wt, "reviewed"), "v1")
+	command(t, wt, "add", "reviewed")
+	command(t, wt, "commit", "-m", "reviewed")
+	reviewed := command(t, wt, "rev-parse", "HEAD")
+	r.Exec = func(ctx context.Context, dir, name string, args ...string) (string, error) {
+		for _, arg := range args {
+			if arg == "--no-ff" {
+				write(t, filepath.Join(wt, "later"), "v2")
+				command(t, wt, "add", "later")
+				command(t, wt, "commit", "-m", "after approval")
+				break
+			}
+		}
+		return DefaultExec(ctx, dir, name, args...)
+	}
+	if err := r.Merge(ctx, "T1", branch, "", "merge reviewed", reviewed); err != nil {
+		t.Fatal(err)
+	}
+	if command(t, r.Dir, "rev-parse", "HEAD^2") != reviewed {
+		t.Fatal("merged later commit")
+	}
+	if command(t, wt, "show", "HEAD:later") != "v2" {
+		t.Fatal("discarded newer work")
 	}
 }
