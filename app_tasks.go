@@ -154,7 +154,27 @@ func (a *App) AddTask(n tasks.NewTask) error {
 }
 
 func (a *App) UpdateTask(t tasks.Task) error {
-	return a.board(func(b *tasks.Board) error { return b.UpdateTask(t, human, time.Now()) })
+	// Serialize edits with verdict callbacks and the human merge action.
+	a.fmu.Lock()
+	defer a.fmu.Unlock()
+	var refresh bool
+	err := a.board(func(b *tasks.Board) error {
+		before, _ := b.Task(t.ID)
+		if err := b.UpdateTask(t, human, time.Now()); err != nil {
+			return err
+		}
+		after, _ := b.Task(t.ID)
+		refresh = before.ReviewScopeVersion != after.ReviewScopeVersion
+		return nil
+	})
+	if err == nil && refresh {
+		a.mu.Lock()
+		st := a.store
+		a.mu.Unlock()
+		a.warn(t.ID, st.Mark(t.ID, "verdict", "pending", store.PhaseInfo{Detail: i18n.T("tasks.event.review_scope_changed")}))
+		a.kick()
+	}
+	return err
 }
 
 func (a *App) ApproveTask(id string) error {
@@ -529,6 +549,17 @@ func (a *App) reviewTask(id, note, resumeAgent string, reply *taskReply) error {
 		a.setTaskRun(id, false)
 		defer a.kick() // approved goes to merge, changes go back to the assignee
 		now := time.Now()
+		// The CLI may have finished against criteria that were edited while
+		// it was running. Drop every such outcome, including questions and errors.
+		var current tasks.Task
+		if err := a.board(func(b *tasks.Board) error { current, _ = b.Task(id); return nil }); err != nil {
+			a.warn(id, err)
+			return
+		}
+		if current.ReviewScopeVersion != tk.ReviewScopeVersion {
+			a.warn(id, st.Mark(id, "review", "pending", store.PhaseInfo{Agent: rev.ID, Detail: i18n.T("tasks.event.review_scope_changed")}))
+			return
+		}
 		if o.Kind != "" {
 			a.warn(id, st.Mark(id, "review", "failed", store.PhaseInfo{Agent: rev.ID, Client: rev.Client, Model: model, Detail: string(o.Kind)}))
 			// without this the flow would retry the review forever: the director sees the failure

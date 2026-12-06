@@ -459,3 +459,72 @@ func TestRestartAfterWorkerCommit(t *testing.T) {
 		t.Fatalf("restart: %q approved=%v report=%q", calls, card.Approved, card.Summary)
 	}
 }
+
+// Hold the first reviewer after it receives its prompt, edit the live card,
+// then let that reviewer return APPROVED for the superseded criteria.
+func TestReviewCriteriaEdit(t *testing.T) {
+	dir := gitInit(t)
+	bin, log, newApp := sprintFixtures(t, "criteria")
+	a := newApp()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for !ok() {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	check(a.open(dir))
+	check(a.AddTask(tasks.NewTask{Title: "Card A", Done: "accept CSV", Assignee: "engenheiro"}))
+	check(a.StartFlow(false))
+	wait(func() bool { _, err := os.Stat(filepath.Join(bin, "review-started")); return err == nil })
+	card := a.Board().Tasks[0].Task
+	card.Done = "require JSON"
+	check(a.UpdateTask(card))
+	check(os.WriteFile(filepath.Join(bin, "release-review"), nil, 0600))
+	wait(func() bool { return a.Flow().Waiting && a.Board().Tasks[0].Approved })
+	a.StopFlow()
+	read := func(path string) string { t.Helper(); data, err := os.ReadFile(path); check(err); return string(data) }
+	if got := read(log); got != "A-work\nA-review\nA-review\n" {
+		t.Fatalf("accepted stale verdict: calls=%q", got)
+	}
+	if !strings.Contains(read(filepath.Join(bin, "3", "prompt")), "Done when: require JSON") {
+		t.Fatal("new reviewer did not receive current criteria")
+	}
+	card = a.Board().Tasks[0].Task
+	if len(card.Verdicts) != 1 {
+		t.Fatalf("obsolete verdict in history: %v", card.Verdicts)
+	}
+	// An unrelated edit preserves approval. A subsequent scope edit revokes it,
+	// even across restart and even though the Git commit did not move.
+	card.Priority = tasks.High
+	check(a.UpdateTask(card))
+	if !a.Board().Tasks[0].Approved {
+		t.Fatal("priority change revoked approval")
+	}
+	card.Done = "require schema validation"
+	check(a.UpdateTask(card))
+	a = newApp()
+	check(a.open(dir))
+	if a.Board().Tasks[0].Approved || a.MergeTask(card.ID) == nil {
+		t.Fatal("scope edit retained approval after restart")
+	}
+	check(a.StartFlow(false))
+	wait(func() bool { return a.Flow().Waiting && a.Board().Tasks[0].Approved })
+	if !strings.Contains(read(filepath.Join(bin, "4", "prompt")), "Done when: require schema validation") {
+		t.Fatal("restart lost criteria")
+	}
+	check(a.MergeTask(card.ID))
+	wait(func() bool { return !a.Flow().On })
+	if a.Board().Tasks[0].Status != tasks.Done {
+		t.Fatal("fresh review did not allow manual merge")
+	}
+}

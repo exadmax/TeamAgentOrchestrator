@@ -1,4 +1,5 @@
 {
+  "tasks.event.review_scope_changed": "Review scope changed. A new review is required.",
   "tasks.event.work_ready": "Work saved for submission.",
   "git.review_stale": "Review the current commit before merging.",
   "git.review_dirty": "Commit or set aside worktree changes before review.",

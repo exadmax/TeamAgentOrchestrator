@@ -88,6 +88,8 @@ type Handoff struct {
 }
 
 type Task struct {
+	ReviewScopeVersion uint64 `json:"review_scope_version,omitempty"`
+
 	SubmissionAgent string    `json:"submission_agent,omitempty"`
 	ReviewedCommit  string    `json:"reviewed_commit,omitempty"`
 	Block           Block     `json:"block,omitzero"`
@@ -426,13 +428,24 @@ func (b *Board) UpdateTask(t Task, by string, now time.Time) error {
 		if e := b.validSprint(t.Sprint); e != nil {
 			return Event{}, e
 		}
+		event := Event{Key: "tasks.event.edited"}
+		if old.Status == Review && (old.Title != t.Title || old.Done != t.Done || old.Reviewer != t.Reviewer) {
+			old.ReviewScopeVersion++
+			old.Approved = false
+			old.ReviewedCommit = ""
+			if old.Block.Kind != "failure" || old.Reviewer != t.Reviewer {
+				old.Question = ""
+				old.Block = Block{}
+			}
+			event.Key = "tasks.event.review_scope_changed"
+		}
 		old.Title = t.Title
 		old.Done = t.Done
 		old.Assignee = t.Assignee
 		old.Reviewer = t.Reviewer
 		old.Sprint = t.Sprint
 		old.Priority = t.Priority
-		return Event{Key: "tasks.event.edited"}, nil
+		return event, nil
 	})
 }
 func (b *Board) Approve(id, by string, now time.Time) error {

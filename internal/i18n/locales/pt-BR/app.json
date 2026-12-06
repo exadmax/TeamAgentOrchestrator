@@ -1,4 +1,5 @@
 {
+  "tasks.event.review_scope_changed": "O escopo da revisão mudou. É necessária uma nova revisão.",
   "tasks.event.work_ready": "Trabalho salvo para envio.",
   "git.review_stale": "Revise o commit atual antes do merge.",
   "git.review_dirty": "Faça commit ou guarde as alterações da worktree antes da revisão.",

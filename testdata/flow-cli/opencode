@@ -18,6 +18,16 @@ case "$prompt" in
     echo A-review >> "$CALL_LOG"
     git diff --name-only main...HEAD | grep -qx change.txt
     case "$SCENARIO:$prompt" in
+      criteria:*)
+        if [ "$(basename "$trace")" = 2 ]; then
+          touch "$TRACE_DIR/review-started"
+          for attempt in $(seq 1 500); do
+            [ -f "$TRACE_DIR/release-review" ] && break
+            sleep 0.02
+          done
+          [ -f "$TRACE_DIR/release-review" ] || exit 3
+        fi
+        msg=APPROVED;;
       changes:*'fixed both'*) grep -qx HEADER change.txt; msg=APPROVED;;
       changes:*'check-output: PASS'*) msg='CHANGES: add the CSV header\nrepair item two: check HEADER in change.txt';;
       human:*'limited to CSV'*|unauthorized:*'limited to CSV'*) msg=APPROVED;;
