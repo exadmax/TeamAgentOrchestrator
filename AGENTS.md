@@ -36,6 +36,8 @@ command-line clients (Claude Code, Codex CLI, OpenCode, Gemini CLI) and the orch
    in configuration.
 7. **Before handing over:** `gofmt -l .` empty, `go vet ./...` and `go test ./...` passing.
 8. Do not commit or push unless the task asks for it.
+9. **Integrate approved PRs:** use a work branch and PR targeting `main`. Get an independent approval for the current PR head and wait for required checks. Then merge into `main` without bypassing branch protections. If review is missing, the head has changed, or GitHub blocks the merge, leave the PR open and record why.
+10. **Clean up merged work branches:** after GitHub confirms the merge is in `main`, delete the remote work branch only if its current head still matches the merged PR head and no open PR uses it. Never delete the default, protected, or release branches, or force-remove a local worktree with changes.
 
 ## Commands
 
